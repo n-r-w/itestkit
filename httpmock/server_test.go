@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,79 @@ import (
 
 	"github.com/n-r-w/itestkit"
 )
+
+// TestNewHandler checks planning, matching, and verification without a listener.
+func TestNewHandler(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	const path = "/charges"
+	call := testCall(http.MethodPost, path, testResponse(http.StatusCreated))
+	call.RawBody = stringPtr("ok")
+	server := NewHandler(WithMaxRequestBodyBytes(2))
+	require.NoError(t, server.Plan(t.Context(), testPlan(OrderingAny, call)))
+
+	// Act.
+	oversized := httptest.NewRecorder()
+	oversizedRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString("large"))
+	server.ServeHTTP(oversized, oversizedRequest)
+	pending, pendingErr := server.Await(t.Context())
+	matched := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString("ok"))
+	server.ServeHTTP(matched, request)
+	awaited, awaitErr := server.Await(t.Context())
+	verified, verifyErr := server.Verify(t.Context())
+	unexpected := httptest.NewRecorder()
+	server.ServeHTTP(unexpected, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/unexpected", nil))
+	_, unexpectedErr := server.Verify(t.Context())
+
+	// Assert.
+	assert.Empty(t, server.URL())
+	assert.Equal(t, http.StatusRequestEntityTooLarge, oversized.Code)
+	require.Error(t, pendingErr)
+	assert.Zero(t, pending.MatchedCount)
+	assert.Equal(t, http.StatusCreated, matched.Code)
+	require.NoError(t, awaitErr)
+	assert.Equal(t, 1, awaited.MatchedCount)
+	require.NoError(t, verifyErr)
+	require.Len(t, verified.ObservedRequests, 1)
+	assert.Equal(t, "ok", verified.ObservedRequests[0].Body)
+	assert.Equal(t, http.StatusInternalServerError, unexpected.Code)
+	require.Error(t, unexpectedErr)
+}
+
+// TestNewPassThroughHandler checks that only matching requests reach the wrapped handler with their body intact.
+func TestNewPassThroughHandler(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	const path = "/echo"
+	calls := 0
+	server := NewPassThroughHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls++
+		_, err := io.Copy(writer, request.Body)
+		assert.NoError(t, err)
+	}))
+	call := testCall(http.MethodPost, path, testResponse(http.StatusCreated))
+	call.RawBody = stringPtr("echo")
+	require.NoError(t, server.Plan(t.Context(), testPlan(OrderingAny, call)))
+
+	// Act.
+	matched := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString("echo"))
+	server.ServeHTTP(matched, request)
+	_, verifyErr := server.Verify(t.Context())
+	unexpected := httptest.NewRecorder()
+	server.ServeHTTP(unexpected, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+
+	// Assert.
+	assert.Empty(t, server.URL())
+	assert.Equal(t, http.StatusOK, matched.Code)
+	assert.Equal(t, "echo", matched.Body.String())
+	require.NoError(t, verifyErr)
+	assert.Equal(t, http.StatusInternalServerError, unexpected.Code)
+	assert.Equal(t, 1, calls)
+}
 
 // TestServer_ReturnsPlannedResponse checks the main plan-record-verify flow through a real HTTP client.
 func TestServer_ReturnsPlannedResponse(t *testing.T) {

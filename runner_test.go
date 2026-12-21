@@ -1829,15 +1829,41 @@ func TestExecuteCases_ParallelContinueReturnsAggregatedError(t *testing.T) {
 	require.Contains(t, executionErr.Error(), "--- CASE \"case-2\" FAILED")
 }
 
-// TestApplyRunCasesOptions_ParallelDefaults checks the default limit in parallel mode.
-func TestApplyRunCasesOptions_ParallelDefaults(t *testing.T) {
+// TestApplyRunCasesOptions_NilParallelismLimiter checks that a nil limiter leaves execution sequential.
+func TestApplyRunCasesOptions_NilParallelismLimiter(t *testing.T) {
 	t.Parallel()
 
-	config := applyRunCasesOptions([]RunCasesOption{WithParallelCases()})
+	// Arrange.
+	option := WithParallelismLimiter(nil)
 
-	require.True(t, config.parallel)
+	// Act.
+	config := applyRunCasesOptions([]RunCasesOption{option})
+
+	// Assert.
+	require.False(t, config.parallel)
+	require.Nil(t, config.parallelismLimiter)
 	require.True(t, config.failFast)
 	require.Equal(t, DefaultParallelCasesLimit, config.effectiveParallelismLimit())
+}
+
+// TestApplyRunCasesOptions_ParallelismLimiterOrder checks that neither option order clears the shared limiter.
+func TestApplyRunCasesOptions_ParallelismLimiterOrder(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	limiter := NewParallelismLimiter(2)
+	local := WithParallelismLimit(3)
+	shared := WithParallelismLimiter(limiter)
+
+	// Act.
+	localFirst := applyRunCasesOptions([]RunCasesOption{local, shared})
+	sharedFirst := applyRunCasesOptions([]RunCasesOption{shared, local})
+
+	// Assert.
+	for _, config := range []runCasesConfig{localFirst, sharedFirst} {
+		require.True(t, config.parallel)
+		require.Same(t, limiter, config.parallelismLimiter)
+	}
 }
 
 // TestApplyRunCasesOptions_ParallelLimit tests the setting of the parallelism limit.
@@ -1860,15 +1886,23 @@ func TestApplyRunCasesOptions_ParallelLimitFallback(t *testing.T) {
 	require.Equal(t, DefaultParallelCasesLimit, config.effectiveParallelismLimit())
 }
 
-// TestApplyRunCasesOptions_ResponseDumpDisablesParallel checks that the dump mode is
-// disables parallel running regardless of user options.
+// TestApplyRunCasesOptions_ResponseDumpDisablesParallel checks that dump mode overrides parallel options.
 func TestApplyRunCasesOptions_ResponseDumpDisablesParallel(t *testing.T) {
+	// Arrange.
 	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-mismatch-case")
+	limiter := NewParallelismLimiter(2)
+	local := WithParallelismLimit(3)
+	shared := WithParallelismLimiter(limiter)
 
-	config := applyRunCasesOptions([]RunCasesOption{WithParallelCases(), WithParallelismLimit(2)})
+	// Act.
+	localFirst := applyRunCasesOptions([]RunCasesOption{local, shared})
+	sharedFirst := applyRunCasesOptions([]RunCasesOption{shared, local})
 
-	require.Equal(t, "response-mismatch-case", config.responseDumpCaseName)
-	require.False(t, config.parallel)
+	// Assert.
+	for _, config := range []runCasesConfig{localFirst, sharedFirst} {
+		require.Equal(t, "response-mismatch-case", config.responseDumpCaseName)
+		require.False(t, config.parallel)
+	}
 }
 
 // TestExecuteCases_ResponseDumpCaseNotFoundSkipsPackage checks that the package without the selected

@@ -21,19 +21,9 @@ const (
 // Option changes server construction settings.
 type Option func(*config)
 
-// Server records HTTP requests and returns planned responses.
-type Server struct {
-	mu                  sync.Mutex
-	httpServer          *httptest.Server
-	plan                Plan
-	observed            []ObservedRequest
-	maxRequestBodyBytes int64
-	passThrough         http.Handler
-}
-
-var _ http.Handler = (*Server)(nil)
-
+// config holds the settings shared by handler and listener constructors.
 type config struct {
+	// maxRequestBodyBytes bounds the body recorded for each request.
 	maxRequestBodyBytes int64
 }
 
@@ -46,10 +36,27 @@ func WithMaxRequestBodyBytes(size int64) Option {
 	}
 }
 
-// NewServer starts an HTTP mock server for one test case.
-func NewServer(t *testing.T, opts ...Option) *Server {
-	t.Helper()
+// Server records HTTP requests and returns planned responses.
+type Server struct {
+	// mu protects the current plan and recorded requests.
+	mu sync.Mutex
+	// httpServer is the listener-backed server, if one was started.
+	httpServer *httptest.Server
+	// plan holds expected calls for the current case.
+	plan Plan
+	// observed holds requests recorded since the most recent Plan.
+	observed []ObservedRequest
+	// maxRequestBodyBytes bounds the body recorded for each request.
+	maxRequestBodyBytes int64
+	// passThrough handles matched requests instead of using their planned responses when set.
+	passThrough http.Handler
+}
 
+// Assert that Server can be used as an in-process HTTP handler.
+var _ http.Handler = (*Server)(nil)
+
+// NewHandler creates an HTTP mock without starting a listener.
+func NewHandler(opts ...Option) *Server {
 	cfg := config{maxRequestBodyBytes: defaultMaxRequestBodyBytes}
 	for _, opt := range opts {
 		if opt != nil {
@@ -57,7 +64,7 @@ func NewServer(t *testing.T, opts ...Option) *Server {
 		}
 	}
 
-	server := &Server{
+	return &Server{
 		mu:                  sync.Mutex{},
 		httpServer:          nil,
 		plan:                Plan{Calls: nil, Ordering: ""},
@@ -65,6 +72,37 @@ func NewServer(t *testing.T, opts ...Option) *Server {
 		maxRequestBodyBytes: cfg.maxRequestBodyBytes,
 		passThrough:         nil,
 	}
+}
+
+// NewPassThroughHandler creates a listener-free mock that delegates matched requests to handler.
+func NewPassThroughHandler(handler http.Handler, opts ...Option) *Server {
+	server := NewHandler(opts...)
+	server.passThrough = handler
+	return server
+}
+
+// NewServer starts an HTTP mock server for one test case.
+func NewServer(t *testing.T, opts ...Option) *Server {
+	t.Helper()
+
+	server := NewHandler(opts...)
+	server.start(t)
+	return server
+}
+
+// NewPassThroughServer starts an HTTP mock server that verifies requests and delegates matched calls to handler.
+func NewPassThroughServer(t *testing.T, handler http.Handler, opts ...Option) *Server {
+	t.Helper()
+
+	server := NewPassThroughHandler(handler, opts...)
+	server.start(t)
+	return server
+}
+
+// start binds a listener and registers its cleanup with the test.
+func (server *Server) start(t *testing.T) {
+	t.Helper()
+
 	cleanupOnce := sync.Once{}
 	cleanup := func() {
 		cleanupOnce.Do(func() {
@@ -82,21 +120,13 @@ func NewServer(t *testing.T, opts ...Option) *Server {
 
 	server.httpServer = httptest.NewServer(server)
 	t.Cleanup(cleanup)
-
-	return server
 }
 
-// NewPassThroughServer starts an HTTP mock server that verifies requests and delegates matched calls to handler.
-func NewPassThroughServer(t *testing.T, handler http.Handler, opts ...Option) *Server {
-	t.Helper()
-
-	server := NewServer(t, opts...)
-	server.passThrough = handler
-	return server
-}
-
-// URL returns the mock server base URL.
+// URL returns the mock server base URL, or an empty string when no listener was started.
 func (server *Server) URL() string {
+	if server.httpServer == nil {
+		return ""
+	}
 	return server.httpServer.URL
 }
 

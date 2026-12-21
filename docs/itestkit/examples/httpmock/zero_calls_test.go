@@ -8,18 +8,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestZeroOutboundCallsExample shows how an empty strict plan verifies that no request was observed.
+// TestZeroOutboundCallsExample verifies an empty strict plan without starting a listener.
 func TestZeroOutboundCallsExample(t *testing.T) {
 	t.Parallel()
 
-	server := itestkithttpmock.NewServer(t)
+	// Arrange.
+	server := itestkithttpmock.NewHandler()
 	require.NoError(t, server.Plan(t.Context(), itestkithttpmock.Plan{
 		Calls:    []itestkithttpmock.CallExpectation{},
 		Ordering: itestkithttpmock.OrderingStrict,
 	}))
 
+	// Act.
 	result, err := server.Verify(t.Context())
 
+	// Assert.
 	require.NoError(t, err)
+	assert.Empty(t, server.URL())
 	assert.Zero(t, result.MatchedCount)
 }

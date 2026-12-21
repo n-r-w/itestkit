@@ -136,7 +136,8 @@ metadata:
         1) `itestkit.WithContinueOnFailure()`
         2) `itestkit.WithParallelCases()`
         3) `itestkit.WithParallelismLimit(n)`
-        4) env `ITESTKIT_RESPONSE_DUMP="case name"` runs one case by `Case.Name`, disables parallel execution, and always prints the normalized actual response JSON between dump markers without comparing it with `assert.response`. Command to extract dumped response:
+        4) `itestkit.WithParallelismLimiter(limiter)`: pass the same `itestkit.NewParallelismLimiter(n)` to concurrent `RunCases` calls to cap their combined case concurrency. The shared cap takes precedence over `WithParallelismLimit`. Fail-fast cancellation affects only the failing `RunCases` call.
+        5) env `ITESTKIT_RESPONSE_DUMP="case name"` runs one case by `Case.Name`, disables parallel execution, and always prints the normalized actual response JSON between dump markers without comparing it with `assert.response`. Command to extract dumped response:
           ```bash
           (ITESTKIT_RESPONSE_DUMP="case name from jsonc" go test ... || true) 2>&1 \
             | awk '/^[[:space:]]*ITESTKIT_RESPONSE_DUMP_BEGIN[[:space:]]*$/{dump=1; found=1; next} /^[[:space:]]*ITESTKIT_RESPONSE_DUMP_END[[:space:]]*$/{dump=0; next} dump {sub(/^        /, ""); print} END {if (!found) exit 2}' \
@@ -203,8 +204,8 @@ metadata:
 
   <httpmock>
     How to test outbound HTTP calls:
-      1. Use `github.com/n-r-w/itestkit/httpmock` when the SUT accepts an outbound HTTP base URL.
-      2. Create `httpmock.NewServer(t)` in the per-case harness and expose `HTTPMock() *httpmock.Server`.
+      1. Use `httpmock.NewServer(t)` when the SUT needs an outbound HTTP base URL. For in-process requests, use `httpmock.NewHandler()` for planned responses or `httpmock.NewPassThroughHandler(handler)` to delegate matched requests. Both handler constructors avoid a listener and return an empty `URL()`.
+      2. Create the mock in the per-case harness and expose `HTTPMock() *httpmock.Server`.
       3. Use preset handlers: `PlanHTTPCalls`, `AwaitHTTPCalls`, `VerifyHTTPCalls`.
       4. Fixture fields:
         1) request: `method`, `path`, `query`, `query_mode`, `headers`, `headers_mode`, `headers_present`, `body`, `body_subset`, `raw_body`, `expected_count`

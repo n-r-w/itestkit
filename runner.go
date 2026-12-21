@@ -65,11 +65,37 @@ func (factory suiteHarnessFactory[SC, C]) New(t *testing.T) C {
 	return factory.caseFactory.NewCaseHarness(t, factory.suiteContext)
 }
 
+// ParallelismLimiter bounds concurrent cases across RunCases calls that share it.
+// Create one with NewParallelismLimiter before passing it to WithParallelismLimiter.
+type ParallelismLimiter struct {
+	// slots accounts for cases active across the participating runs.
+	slots *semaphore.Weighted
+	// limit is the total number of case slots.
+	limit int
+}
+
+// NewParallelismLimiter creates a shared limiter. Nonpositive limits use DefaultParallelCasesLimit.
+func NewParallelismLimiter(limit int) *ParallelismLimiter {
+	limit = parallelismLimitOrDefault(limit)
+	return &ParallelismLimiter{slots: semaphore.NewWeighted(int64(limit)), limit: limit}
+}
+
+// Limit returns the total number of cases that can execute concurrently using the limiter.
+func (limiter *ParallelismLimiter) Limit() int {
+	return limiter.limit
+}
+
 // runCasesConfig stores parameters for running cases.
 type runCasesConfig struct {
-	failFast             bool
-	parallel             bool
-	parallelismLimit     int
+	// failFast stops execution after the first failed case.
+	failFast bool
+	// parallel enables concurrent case execution.
+	parallel bool
+	// parallelismLimit bounds a parallel run without a shared limiter.
+	parallelismLimit int
+	// parallelismLimiter bounds active cases jointly with other runs using it.
+	parallelismLimiter *ParallelismLimiter
+	// responseDumpCaseName selects a case for a sequential response dump.
 	responseDumpCaseName string
 }
 
@@ -79,16 +105,21 @@ func defaultRunCasesConfig() runCasesConfig {
 		failFast:             true,
 		parallel:             false,
 		parallelismLimit:     DefaultParallelCasesLimit,
+		parallelismLimiter:   nil,
 		responseDumpCaseName: strings.TrimSpace(os.Getenv(responseDumpEnvVar)),
 	}
 }
 
 // effectiveParallelismLimit returns the current limit of parallel cases.
 func (config runCasesConfig) effectiveParallelismLimit() int {
-	if config.parallelismLimit > 0 {
-		return config.parallelismLimit
-	}
+	return parallelismLimitOrDefault(config.parallelismLimit)
+}
 
+// parallelismLimitOrDefault uses the default capacity when no positive limit was supplied.
+func parallelismLimitOrDefault(limit int) int {
+	if limit > 0 {
+		return limit
+	}
 	return DefaultParallelCasesLimit
 }
 
@@ -132,6 +163,17 @@ func WithParallelismLimit(limit int) RunCasesOption {
 			return
 		}
 		config.parallelismLimit = limit
+	}
+}
+
+// WithParallelismLimiter enables parallel execution with a shared case limit.
+// A nil limiter is ignored. A shared limiter takes precedence over WithParallelismLimit.
+func WithParallelismLimiter(limiter *ParallelismLimiter) RunCasesOption {
+	return func(config *runCasesConfig) {
+		if limiter != nil {
+			config.parallel = true
+			config.parallelismLimiter = limiter
+		}
 	}
 }
 
@@ -265,17 +307,49 @@ func executeCasesInParallelFailFast[C any, S comparable](
 	config runCasesConfig,
 ) error {
 	group, runContext := errgroup.WithContext(t.Context())
-	group.SetLimit(config.effectiveParallelismLimit())
+	limiter := config.parallelismLimiter
+	var cancelRun context.CancelFunc
+	var cancelOnce sync.Once
+	if limiter == nil {
+		group.SetLimit(config.effectiveParallelismLimit())
+	} else {
+		runContext, cancelRun = context.WithCancel(t.Context())
+		defer cancelRun()
+	}
 
-	for _, caseValue := range cases {
-		testCase := caseValue
+	for _, testCase := range cases {
+		// Waiting on the shared limiter must stop if this group fails.
+		if limiter != nil {
+			if err := limiter.slots.Acquire(runContext, 1); err != nil {
+				break
+			}
+			if runContext.Err() != nil {
+				limiter.slots.Release(1)
+				break
+			}
+		}
+
 		group.Go(func() error {
+			if limiter != nil {
+				defer limiter.slots.Release(1)
+			}
 			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config)
 			if errors.Is(caseErr, context.Canceled) && runContext.Err() != nil {
 				caseErr = nil
 			}
 
-			return buildCaseExecutionError(testCase.Name, ok, caseErr)
+			err := buildCaseExecutionError(testCase.Name, ok, caseErr)
+			if limiter == nil || err == nil {
+				return err
+			}
+
+			// Close this run's admission before releasing the slot, and only report the error that closed it.
+			var firstErr error
+			cancelOnce.Do(func() {
+				firstErr = err
+				cancelRun()
+			})
+			return firstErr
 		})
 	}
 
@@ -292,7 +366,12 @@ func executeCasesInParallelContinue[C any, S comparable](
 	config runCasesConfig,
 ) error {
 	runContext := t.Context()
-	limiter := semaphore.NewWeighted(int64(config.effectiveParallelismLimit()))
+	var slots *semaphore.Weighted
+	if config.parallelismLimiter != nil {
+		slots = config.parallelismLimiter.slots
+	} else {
+		slots = semaphore.NewWeighted(int64(config.effectiveParallelismLimit()))
+	}
 
 	var errorsMu sync.Mutex
 	executionErrors := make([]error, 0, len(cases))
@@ -304,15 +383,14 @@ func executeCasesInParallelContinue[C any, S comparable](
 
 	var waitGroup sync.WaitGroup
 
-	for _, caseValue := range cases {
-		testCase := caseValue
+	for _, testCase := range cases {
+		// Acquire before starting a goroutine so pending cases use no goroutines.
+		if err := slots.Acquire(runContext, 1); err != nil {
+			break
+		}
+
 		waitGroup.Go(func() {
-			if err := limiter.Acquire(runContext, 1); err != nil {
-				return
-			}
-			defer func() {
-				limiter.Release(1)
-			}()
+			defer slots.Release(1)
 
 			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config)
 			if err := buildCaseExecutionError(testCase.Name, ok, caseErr); err != nil {
@@ -345,6 +423,10 @@ func runParallelCase[C any, S comparable](
 	config runCasesConfig,
 ) (ok bool, caseErr error) {
 	ok = t.Run(testCase.Name, func(t *testing.T) {
+		// Another shared worker can fail after this case was admitted but before its subtest starts.
+		if config.failFast && config.parallelismLimiter != nil && runContext.Err() != nil {
+			return
+		}
 		caseErr = runCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config)
 	})
 
