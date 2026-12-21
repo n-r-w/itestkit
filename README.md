@@ -223,7 +223,8 @@ Options:
 
 - `WithContinueOnFailure()` — run remaining cases after a failure;
 - `WithParallelCases()` — run cases in parallel;
-- `WithParallelismLimit(n)` — run cases in parallel with an explicit limit.
+- `WithParallelismLimit(n)` — run cases in parallel with an explicit per-run limit;
+- `WithParallelismLimiter(limiter)` — run cases in parallel under a shared limit. Create one `itestkit.NewParallelismLimiter(n)` and pass the same instance to each concurrent `RunCases` call. The shared limit takes precedence over `WithParallelismLimit`; a nonpositive `n` uses `DefaultParallelCasesLimit`. In fail-fast mode, a case failure stops admission for its own run without canceling other runs that share the limiter.
 
 ## Included helpers
 
@@ -275,7 +276,9 @@ See `docs/itestkit/examples/httpserver` for a complete JSONC example.
 
 ## HTTP mock helper
 
-Use `httpmock.NewServer(t)` in a per-case harness when the system under test needs a base URL for outbound HTTP calls. The harness must expose `HTTPMock() *httpmock.Server` for preset handlers.
+Use `httpmock.NewServer(t)` in a per-case harness when the system under test needs a base URL for outbound HTTP calls. For in-process requests, use `httpmock.NewHandler()` for planned responses or `httpmock.NewPassThroughHandler(handler)` to delegate matched requests to an existing `http.Handler`. Neither starts a listener, and `URL()` returns an empty string. Both support `WithMaxRequestBodyBytes` and the same planning and verification APIs.
+
+Expose `HTTPMock() *httpmock.Server` from the harness to use the preset handlers.
 
 Preset handlers:
 
