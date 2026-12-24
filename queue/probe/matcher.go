@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/n-r-w/itestkit/internal/jsonsubset"
+	"github.com/n-r-w/itestkit/v2/internal/jsonsubset"
 )
 
 const (

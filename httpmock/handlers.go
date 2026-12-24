@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 const (

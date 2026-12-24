@@ -1,13 +1,12 @@
-package itest_test
+package itest
 
 import (
 	"context"
 	"encoding/json"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	"github.com/n-r-w/itestkit/queue/itest"
-	"github.com/n-r-w/itestkit/queue/probe"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/queue/probe"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -17,8 +16,8 @@ func TestPlanOutboundHandler_Invoke(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	handler := itest.PlanOutboundHandler[*itest.MockOutboundHarness]{}
-	harness := itest.NewMockOutboundHarness(ctrl)
+	handler := PlanOutboundHandler[*MockOutboundHarness]{}
+	harness := NewMockOutboundHarness(ctrl)
 	ctx := t.Context()
 
 	plannedExpectation := probe.OutboundExpectation{
@@ -53,7 +52,7 @@ func TestPlanOutboundHandler_Invoke(t *testing.T) {
 	require.Equal(t, 1, plannedExpectation.ExpectedCount)
 	require.JSONEq(t, `{"order_id":"order-100"}`, string(plannedExpectation.Payload))
 
-	typedResponse, ok := response.(*itest.PlanOutboundResponse)
+	typedResponse, ok := response.(*PlanOutboundResponse)
 	require.True(t, ok)
 	require.True(t, typedResponse.Planned)
 	require.Equal(t, 1, typedResponse.ExpectedCount)
@@ -65,8 +64,8 @@ func TestAwaitOutboundHandler_Invoke(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	expectedResult := probe.CheckResult{MatchedCount: 2, ObservedMessages: nil, LastMismatchReason: ""}
-	harness := itest.NewMockOutboundHarness(ctrl)
-	handler := itest.AwaitOutboundHandler[*itest.MockOutboundHarness]{}
+	harness := NewMockOutboundHarness(ctrl)
+	handler := AwaitOutboundHandler[*MockOutboundHarness]{}
 	ctx := t.Context()
 
 	harness.EXPECT().AwaitOutbound(ctx).Times(1).Return(expectedResult, nil)
@@ -85,8 +84,8 @@ func TestVerifyOutboundHandler_Invoke(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	expectedResult := probe.CheckResult{MatchedCount: 1, ObservedMessages: nil, LastMismatchReason: ""}
-	harness := itest.NewMockOutboundHarness(ctrl)
-	handler := itest.VerifyOutboundHandler[*itest.MockOutboundHarness]{}
+	harness := NewMockOutboundHarness(ctrl)
+	handler := VerifyOutboundHandler[*MockOutboundHarness]{}
 	ctx := t.Context()
 
 	harness.EXPECT().VerifyOutbound(ctx).Times(1).Return(expectedResult, nil)
@@ -104,8 +103,8 @@ func TestCleanupBrokerHandler_Invoke(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	harness := itest.NewMockOutboundHarness(ctrl)
-	handler := itest.CleanupBrokerHandler[*itest.MockOutboundHarness]{}
+	harness := NewMockOutboundHarness(ctrl)
+	handler := CleanupBrokerHandler[*MockOutboundHarness]{}
 	ctx := t.Context()
 
 	harness.EXPECT().CleanupBroker(ctx).Times(1).Return(nil)
@@ -116,25 +115,50 @@ func TestCleanupBrokerHandler_Invoke(t *testing.T) {
 	response, err := handler.Invoke(ctx, harness, request)
 	require.NoError(t, err)
 
-	typedResponse, ok := response.(*itest.CleanupBrokerResponse)
+	typedResponse, ok := response.(*CleanupBrokerResponse)
 	require.True(t, ok)
 	require.True(t, typedResponse.Cleaned)
 }
 
-// TestNewRegistry_IncludesPresetAndCustom checks that the registry contains preset and custom handlers.
+// TestNewRegistry_IncludesPresetAndCustom checks preset discovery and custom handler resolution.
 func TestNewRegistry_IncludesPresetAndCustom(t *testing.T) {
 	t.Parallel()
-	ctrl := gomock.NewController(t)
-	custom := itestkit.NewMockHandler[*itest.MockOutboundHarness](ctrl)
 
-	registry := itest.NewRegistry[*itest.MockOutboundHarness](map[string]itestkit.Handler[*itest.MockOutboundHarness]{
+	// Arrange.
+	custom := customHandlerStub{}
+
+	// Act.
+	registry := NewRegistry(map[string]itestkit.Handler[*MockOutboundHarness]{
 		"CustomAction": custom,
 	})
 
+	// Assert.
 	supported := registry.Supported()
-	require.Contains(t, supported, itest.PlanOutboundHandlerName)
-	require.Contains(t, supported, itest.AwaitOutboundHandlerName)
-	require.Contains(t, supported, itest.VerifyOutboundHandlerName)
-	require.Contains(t, supported, itest.CleanupBrokerHandlerName)
+	require.Contains(t, supported, PlanOutboundHandlerName)
+	require.Contains(t, supported, AwaitOutboundHandlerName)
+	require.Contains(t, supported, VerifyOutboundHandlerName)
+	require.Contains(t, supported, CleanupBrokerHandlerName)
 	require.Contains(t, supported, "CustomAction")
+	resolved, err := registry.Resolve("CustomAction")
+	require.NoError(t, err)
+	require.Equal(t, custom, resolved)
 }
+
+// customHandlerStub provides an identity handler for the registry test.
+type customHandlerStub struct{}
+
+// DecodeRequest passes the request through unchanged.
+func (customHandlerStub) DecodeRequest(raw json.RawMessage) (any, error) { return raw, nil }
+
+// DecodeExpectedResponse passes the expected response through unchanged.
+func (customHandlerStub) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+	return raw, nil
+}
+
+// Invoke echoes the decoded request.
+func (customHandlerStub) Invoke(_ context.Context, _ *MockOutboundHarness, request any) (any, error) {
+	return request, nil
+}
+
+// NormalizeResponse passes the response through unchanged.
+func (customHandlerStub) NormalizeResponse(response any) (any, error) { return response, nil }

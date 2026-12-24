@@ -1,6 +1,6 @@
 //go:build integration
 
-package kafkaproducer
+package kafka
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/n-r-w/itestkit/queue/probe"
+	"github.com/n-r-w/itestkit/v2/queue/probe"
 	"github.com/stretchr/testify/require"
 )
 

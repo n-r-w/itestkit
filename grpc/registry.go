@@ -5,7 +5,7 @@ import (
 	"maps"
 	"sort"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/grpc"
 )
 

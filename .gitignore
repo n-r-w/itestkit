@@ -1,3 +1,5 @@
 .DS_Store
 /.serena
 /.github
+/go.work
+/go.work.sum

@@ -1,6 +1,6 @@
-package kafkaproducer
+package kafka
 
-//go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock.go -package=kafkaproducer
+//go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock_test.go -package=kafka
 
 import (
 	"context"

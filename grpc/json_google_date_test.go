@@ -1,4 +1,4 @@
-//nolint:exhaustruct // dynamic protobuf descriptor fixtures in this file initialize only fields relevant to the tested decode behavior.
+//nolint:exhaustruct_v5 // dynamic protobuf descriptor fixtures in this file initialize only fields relevant to the tested decode behavior.
 package grpc
 
 import (

@@ -3,7 +3,7 @@ package itest
 import (
 	"maps"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // NewRegistry creates a MapRegistry with preset outbound handlers and custom action handlers.

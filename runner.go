@@ -16,14 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/google/go-cmp/cmp"
 	"github.com/pmezard/go-difflib/difflib"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
-	"google.golang.org/protobuf/proto"
-
-	"github.com/n-r-w/itestkit/internal/protojsonview"
 )
 
 const (
@@ -1402,41 +1399,19 @@ func partialResponsePath(parentPath, fieldName string) string {
 	return parentPath + "." + fieldName
 }
 
-// protoCompareVisit stores an already processed pointer to protect against loops.
-type protoCompareVisit struct {
-	valueType reflect.Type
-	pointer   uintptr
-}
-
 // compareNormalizedResponses compares normalized responses and returns the differences if there is a mismatch.
 func compareNormalizedResponses(expected, actual any) (equal bool, diff string, err error) {
-	if !containsProtoMessage(expected) && !containsProtoMessage(actual) {
-		if reflect.DeepEqual(expected, actual) {
-			return true, "", nil
-		}
-
-		diff, err = safeCmpDiff(expected, actual)
-		if err != nil {
-			return false, "", err
-		}
-		return false, diff, nil
-	}
-
-	expectedView, err := normalizeProtoMessagesInValue(expected)
-	if err != nil {
-		return false, "", fmt.Errorf("normalize expected response protobuf values: %w", err)
-	}
-	actualView, err := normalizeProtoMessagesInValue(actual)
-	if err != nil {
-		return false, "", fmt.Errorf("normalize actual response protobuf values: %w", err)
-	}
-	if reflect.DeepEqual(expectedView, actualView) {
+	if reflect.DeepEqual(expected, actual) {
 		return true, "", nil
 	}
 
-	diff, err = jsonLikeDiff(expectedView, actualView)
+	diff, err = safeCmpDiff(expected, actual)
 	if err != nil {
 		return false, "", err
+	}
+	if diff == "" {
+		// A custom Equal method can hide a difference detected by DeepEqual.
+		diff, _ = jsonLikeDiff(expected, actual)
 	}
 	return false, diff, nil
 }
@@ -1468,273 +1443,6 @@ func jsonLikeDiff(expected, actual any) (string, error) {
 	return diff, nil
 }
 
-// normalizeProtoMessagesInValue converts protobuf values ​​to JSON-like form for comparison.
-func normalizeProtoMessagesInValue(value any) (any, error) {
-	return normalizeProtoMessagesInReflectValue(reflect.ValueOf(value), make(map[protoCompareVisit]bool))
-}
-
-// normalizeProtoMessagesInReflectValue recursively constructs a JSON-like value without internal protobuf fields.
-func normalizeProtoMessagesInReflectValue(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if !value.IsValid() {
-		return nilNormalizedValue(), nil
-	}
-	if isProtoMessageValue(value) {
-		return normalizeProtoMessageValue(value)
-	}
-
-	kind := value.Kind()
-	if kind == reflect.Interface {
-		return normalizeProtoMessagesInInterface(value, visited)
-	}
-	if kind == reflect.Pointer {
-		return normalizeProtoMessagesInPointer(value, visited)
-	}
-	if kind == reflect.Slice || kind == reflect.Array {
-		return normalizeProtoMessagesInIndexed(value, visited)
-	}
-	if kind == reflect.Map {
-		return normalizeProtoMessagesInMap(value, visited)
-	}
-	if kind == reflect.Struct {
-		return normalizeProtoMessagesInStruct(value, visited)
-	}
-	if !value.CanInterface() {
-		return nilNormalizedValue(), nil
-	}
-	return value.Interface(), nil
-}
-
-// normalizeProtoMessageValue converts a single proto.Message to a JSON-like value.
-func normalizeProtoMessageValue(value reflect.Value) (any, error) {
-	message, ok := protoMessageFromValue(value)
-	if !ok {
-		return nil, fmt.Errorf("value %s does not implement proto.Message", value.Type())
-	}
-	if isNilValue(value) {
-		return nilNormalizedValue(), nil
-	}
-	return protojsonview.NormalizeMessage(message)
-}
-
-// normalizeProtoMessagesInInterface expands the interface value.
-func normalizeProtoMessagesInInterface(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-	return normalizeProtoMessagesInReflectValue(value.Elem(), visited)
-}
-
-// normalizeProtoMessagesInPointer expands the pointer and protects the traversal from loops.
-func normalizeProtoMessagesInPointer(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-
-	visit := protoCompareVisit{
-		valueType: value.Type(),
-		pointer:   value.Pointer(),
-	}
-	if visited[visit] {
-		return nil, fmt.Errorf("cyclic normalized response at %s", value.Type())
-	}
-	visited[visit] = true
-	defer delete(visited, visit)
-
-	return normalizeProtoMessagesInReflectValue(value.Elem(), visited)
-}
-
-// normalizeProtoMessagesInIndexed converts an array or slice to a JSON-like slice.
-func normalizeProtoMessagesInIndexed(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.Kind() == reflect.Slice && value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-
-	items := make([]any, 0, value.Len())
-	for index := range value.Len() {
-		item, err := normalizeProtoMessagesInReflectValue(value.Index(index), visited)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, nil
-}
-
-// normalizeProtoMessagesInMap converts the map to a JSON-like value.
-func normalizeProtoMessagesInMap(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-	if value.Type().Key().Kind() == reflect.String {
-		return normalizeProtoMessagesInStringMap(value, visited)
-	}
-	return normalizeProtoMessagesInAnyMap(value, visited)
-}
-
-// normalizeProtoMessagesInStringMap saves the map's string keys.
-func normalizeProtoMessagesInStringMap(
-	value reflect.Value,
-	visited map[protoCompareVisit]bool,
-) (map[string]any, error) {
-	items := make(map[string]any, value.Len())
-	for _, key := range value.MapKeys() {
-		item, err := normalizeProtoMessagesInReflectValue(value.MapIndex(key), visited)
-		if err != nil {
-			return nil, err
-		}
-		items[key.String()] = item
-	}
-	return items, nil
-}
-
-// normalizeProtoMessagesInAnyMap converts non-string map keys to strings for the JSON representation.
-func normalizeProtoMessagesInAnyMap(value reflect.Value, visited map[protoCompareVisit]bool) (map[string]any, error) {
-	items := make(map[string]any, value.Len())
-	for _, key := range value.MapKeys() {
-		if !key.CanInterface() {
-			return nil, fmt.Errorf("map key %s cannot be converted to interface", key.Type())
-		}
-		item, err := normalizeProtoMessagesInReflectValue(value.MapIndex(key), visited)
-		if err != nil {
-			return nil, err
-		}
-		items[fmt.Sprint(key.Interface())] = item
-	}
-	return items, nil
-}
-
-// normalizeProtoMessagesInStruct converts the exported fields of the structure to a JSON-like map.
-func normalizeProtoMessagesInStruct(value reflect.Value, visited map[protoCompareVisit]bool) (map[string]any, error) {
-	fields := make(map[string]any, value.NumField())
-	for index := range value.NumField() {
-		field := value.Type().Field(index)
-		if !field.IsExported() {
-			continue
-		}
-
-		fieldValue, err := normalizeProtoMessagesInReflectValue(value.Field(index), visited)
-		if err != nil {
-			return nil, err
-		}
-		fields[field.Name] = fieldValue
-	}
-	return fields, nil
-}
-
-// nilNormalizedValue returns a JSON-like nil without nilnil triggering.
-func nilNormalizedValue() any {
-	return nil
-}
-
-// containsProtoMessage checks for the presence of proto.Message in the values.
-func containsProtoMessage(values ...any) bool {
-	for _, value := range values {
-		if containsProtoMessageValue(reflect.ValueOf(value), make(map[protoCompareVisit]bool)) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsProtoMessageValue recursively looks up proto.Message without expanding the proto messages themselves.
-func containsProtoMessageValue(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	if !value.IsValid() {
-		return false
-	}
-	if isProtoMessageValue(value) {
-		return true
-	}
-
-	kind := value.Kind()
-	if kind == reflect.Interface {
-		return !value.IsNil() && containsProtoMessageValue(value.Elem(), visited)
-	}
-	if kind == reflect.Pointer {
-		return containsProtoMessageInPointer(value, visited)
-	}
-	if kind == reflect.Slice || kind == reflect.Array {
-		return containsProtoMessageInIndexed(value, visited)
-	}
-	if kind == reflect.Map {
-		return containsProtoMessageInMap(value, visited)
-	}
-	if kind == reflect.Struct {
-		return containsProtoMessageInStruct(value, visited)
-	}
-	return false
-}
-
-// containsProtoMessageInPointer checks the value under the pointer without protobuf.
-func containsProtoMessageInPointer(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	if value.IsNil() {
-		return false
-	}
-	visit := protoCompareVisit{
-		valueType: value.Type(),
-		pointer:   value.Pointer(),
-	}
-	if visited[visit] {
-		return false
-	}
-	visited[visit] = true
-	defer delete(visited, visit)
-	return containsProtoMessageValue(value.Elem(), visited)
-}
-
-// containsProtoMessageInIndexed checks the elements of an array or slice.
-func containsProtoMessageInIndexed(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	for index := range value.Len() {
-		if containsProtoMessageValue(value.Index(index), visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsProtoMessageInMap checks the keys and values ​​of the map.
-func containsProtoMessageInMap(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	for _, key := range value.MapKeys() {
-		if containsProtoMessageValue(key, visited) || containsProtoMessageValue(value.MapIndex(key), visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsProtoMessageInStruct checks the fields of a structure.
-func containsProtoMessageInStruct(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	for _, field := range value.Fields() {
-		if containsProtoMessageValue(field, visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// isProtoMessageValue checks whether the value implements proto.Message.
-func isProtoMessageValue(value reflect.Value) bool {
-	return value.IsValid() && value.Type().Implements(reflect.TypeFor[proto.Message]())
-}
-
-// protoMessageFromValue returns proto.Message from reflect.Value.
-func protoMessageFromValue(value reflect.Value) (proto.Message, bool) {
-	if !isProtoMessageValue(value) || !value.CanInterface() {
-		return nil, false
-	}
-	message, ok := value.Interface().(proto.Message)
-	return message, ok
-}
-
-// isNilValue checks for nil for types that can be nil.
-func isNilValue(value reflect.Value) bool {
-	kind := value.Kind()
-	if kind == reflect.Chan || kind == reflect.Func || kind == reflect.Interface || kind == reflect.Map ||
-		kind == reflect.Pointer || kind == reflect.Slice {
-		return value.IsNil()
-	}
-	return false
-}
-
 // responseMismatchError generates a response mismatch error.
 func responseMismatchError(sourcePath, diff string) error {
 	if diff == "" {
@@ -1746,16 +1454,7 @@ func responseMismatchError(sourcePath, diff string) error {
 
 // responseDumpError returns a JSON dump of the actual response as the only error content.
 func responseDumpError(actualNormalized any) error {
-	actualDump := actualNormalized
-	var err error
-	if containsProtoMessage(actualNormalized) {
-		actualDump, err = normalizeProtoMessagesInValue(actualNormalized)
-		if err != nil {
-			return fmt.Errorf("response dump failed: %w", err)
-		}
-	}
-
-	actualResponseJSON, err := encodeIndentedJSON(actualDump)
+	actualResponseJSON, err := encodeIndentedJSON(actualNormalized)
 	if err != nil {
 		return fmt.Errorf("response dump failed: %w", err)
 	}

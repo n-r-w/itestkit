@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/n-r-w/itestkit/internal/jsonsubset"
+	"github.com/n-r-w/itestkit/v2/internal/jsonsubset"
 )
 
 // evaluate checks observed requests against the planned call set.

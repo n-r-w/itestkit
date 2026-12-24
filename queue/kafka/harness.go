@@ -1,4 +1,4 @@
-package kafkaproducer
+package kafka
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
-	"github.com/n-r-w/itestkit/queue/itest"
-	"github.com/n-r-w/itestkit/queue/probe"
+	"github.com/n-r-w/itestkit/v2/queue/itest"
+	"github.com/n-r-w/itestkit/v2/queue/probe"
 )
 
 const (
@@ -349,7 +349,7 @@ func ensureTopic(ctx context.Context, brokers []string, topic string) error {
 		_ = admin.Close()
 	}()
 
-	topicConfig := &sarama.TopicDetail{ //nolint:exhaustruct // optional topic fields use zero-values
+	topicConfig := &sarama.TopicDetail{ //nolint:exhaustruct_v5 // optional topic fields use zero-values
 		NumPartitions:     1,
 		ReplicationFactor: 1,
 	}
@@ -413,7 +413,7 @@ func (writer *saramaMessageWriter) WriteMessages(ctx context.Context, messages .
 			return err
 		}
 
-		producerMessage := &sarama.ProducerMessage{ //nolint:exhaustruct // optional message fields use zero-values
+		producerMessage := &sarama.ProducerMessage{ //nolint:exhaustruct_v5 // optional message fields use zero-values
 			Topic:   message.Topic,
 			Headers: toSaramaRecordHeaders(message.Headers),
 		}

@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 const (
@@ -37,7 +37,7 @@ const (
 	sameSiteNone    = "None"
 )
 
-//go:generate go tool mockgen -source=handler.go -destination=handler_mock.go -package=httpserver
+//go:generate go tool mockgen -source=handler.go -destination=handler_mock_test.go -package=httpserver
 
 // handlerProvider exposes the HTTP handler used by CallHandler.
 type handlerProvider interface {

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/n-r-w/itestkit"
-	"github.com/n-r-w/itestkit/queue/probe"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/queue/probe"
 )
 
 // PlanOutboundHandlerName captures the name of the wait scheduling preset handler.

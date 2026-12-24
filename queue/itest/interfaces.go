@@ -1,12 +1,12 @@
 // Package itest contains ready-made preset handlers for outbound checks in the itestkit pipeline.
 package itest
 
-//go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock.go -package=itest
+//go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock_test.go -package=itest
 
 import (
 	"context"
 
-	"github.com/n-r-w/itestkit/queue/probe"
+	"github.com/n-r-w/itestkit/v2/queue/probe"
 )
 
 // OutboundHarness describes the minimum harness contract for outbound scenarios.

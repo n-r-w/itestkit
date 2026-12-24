@@ -11,10 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// runnerEqualMethodValue checks that value equality without protobuf does not pass to cmp.Equal.
+// runnerEqualMethodValue models a response whose Equal method hides field differences.
 type runnerEqualMethodValue struct {
 	Value string
 }
@@ -22,12 +21,6 @@ type runnerEqualMethodValue struct {
 // Equal intentionally hides the difference in Value under cmp.Equal.
 func (runnerEqualMethodValue) Equal(runnerEqualMethodValue) bool {
 	return true
-}
-
-// runnerProtoStructValue checks a structure with a protobuf field and non-exportable state.
-type runnerProtoStructValue struct {
-	Response *wrapperspb.BytesValue
-	hidden   string
 }
 
 // runnerPresentMarkerStructResponse models a normalized response that keeps typed fields with JSON names.
@@ -1283,97 +1276,20 @@ func TestRunCases_InvalidResponseModeFromConstructedCase(t *testing.T) {
 	require.Contains(t, err.Error(), "invalid")
 }
 
-// TestRunCases_ProtoNormalizedResponseUsesProtoEquality checks protobuf semantics
-// for the normalized responses that remained proto.Message.
-func TestRunCases_ProtoNormalizedResponseUsesProtoEquality(t *testing.T) {
+// TestRunCases_ResponseDiffWhenEqualMethodHidesMismatch checks diagnostics when custom equality hides a field change.
+func TestRunCases_ResponseDiffWhenEqualMethodHidesMismatch(t *testing.T) {
 	t.Parallel()
 
-	err := runResponseMismatchCase(t, wrapperspb.Bytes([]byte{}), wrapperspb.Bytes(nil), defaultRunCasesConfig())
-	require.NoError(t, err)
-}
+	// Arrange.
+	actual := runnerEqualMethodValue{Value: "actual"}
+	expected := runnerEqualMethodValue{Value: "expected"}
 
-// TestRunCases_ProtoNormalizedResponseMismatchReturnsDiff checks that protobuf is mismatched
-// returns diffs instead of an error constructing diffs on internal protobuf fields.
-func TestRunCases_ProtoNormalizedResponseMismatchReturnsDiff(t *testing.T) {
-	t.Parallel()
-
-	err := runResponseMismatchCase(t, wrapperspb.String("actual"), wrapperspb.String("expected"), defaultRunCasesConfig())
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "response mismatch (-want +got)")
-	require.Contains(t, err.Error(), "expected")
-	require.Contains(t, err.Error(), "actual")
-	require.NotContains(t, err.Error(), "cmp diff panic")
-	require.NotContains(t, err.Error(), "protocmp.Message")
-	require.NotContains(t, err.Error(), "Inverse(protocmp.Transform")
-	require.NotContains(t, err.Error(), "map[string]any")
-	require.NotContains(t, err.Error(), "[]any")
-	require.NotContains(t, err.Error(), "string(")
-}
-
-// TestRunCases_NestedProtoNormalizedResponseUsesProtoEquality checks protobuf semantics
-// for proto.Message inside a normalized composite value.
-func TestRunCases_NestedProtoNormalizedResponseUsesProtoEquality(t *testing.T) {
-	t.Parallel()
-
-	actual := map[string]any{
-		"response": wrapperspb.Bytes([]byte{}),
-	}
-	expected := map[string]any{
-		"response": wrapperspb.Bytes(nil),
-	}
-
+	// Act.
 	err := runResponseMismatchCase(t, actual, expected, defaultRunCasesConfig())
-	require.NoError(t, err)
-}
 
-// TestRunCases_StructProtoFieldUsesProtoEquality checks that the exported protobuf field
-// in the structure it is compared using protobuf semantics without false mismatches in non-exported fields.
-func TestRunCases_StructProtoFieldUsesProtoEquality(t *testing.T) {
-	t.Parallel()
-
-	actual := runnerProtoStructValue{
-		Response: wrapperspb.Bytes([]byte{}),
-		hidden:   "same",
-	}
-	expected := runnerProtoStructValue{
-		Response: wrapperspb.Bytes(nil),
-		hidden:   "same",
-	}
-
-	err := runResponseMismatchCase(t, actual, expected, defaultRunCasesConfig())
-	require.NoError(t, err)
-}
-
-// TestRunCases_StructProtoFieldIgnoresUnexportedState checks that unexported fields
-// structures are not included in the JSON-like comparison of the response with protobuf.
-func TestRunCases_StructProtoFieldIgnoresUnexportedState(t *testing.T) {
-	t.Parallel()
-
-	actual := runnerProtoStructValue{
-		Response: wrapperspb.Bytes([]byte{}),
-		hidden:   "actual",
-	}
-	expected := runnerProtoStructValue{
-		Response: wrapperspb.Bytes(nil),
-		hidden:   "expected",
-	}
-
-	err := runResponseMismatchCase(t, actual, expected, defaultRunCasesConfig())
-	require.NoError(t, err)
-}
-
-// TestRunCases_NonProtoNormalizedResponseKeepsDeepEqual checks that responses are without protobuf
-// Don't start using cmp.Equal to solve equality.
-func TestRunCases_NonProtoNormalizedResponseKeepsDeepEqual(t *testing.T) {
-	t.Parallel()
-
-	err := runResponseMismatchCase(
-		t,
-		runnerEqualMethodValue{Value: "actual"},
-		runnerEqualMethodValue{Value: "expected"},
-		defaultRunCasesConfig(),
-	)
-	require.Error(t, err)
+	// Assert.
+	require.ErrorContains(t, err, `-  "Value": "expected"`)
+	require.ErrorContains(t, err, `+  "Value": "actual"`)
 }
 
 // TestRunCases_ResponseDumpEnvReturnsJSONBetweenMarkers checks JSON dump output
@@ -1429,21 +1345,6 @@ func TestRunCases_ResponseDumpEnvReturnsJSONForMatchingResponse(t *testing.T) {
 	require.Contains(t, dumpJSON, `"status": "ok"`)
 	require.Contains(t, dumpJSON, `"unchanged": "keep me"`)
 	require.NotContains(t, errText, "response mismatch")
-}
-
-// TestRunCases_ResponseDumpEnvReturnsProtoAsJSON checks that dump mode
-// outputs proto.Message as a JSON representation of the response without internal protobuf fields.
-func TestRunCases_ResponseDumpEnvReturnsProtoAsJSON(t *testing.T) {
-	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-mismatch-case")
-
-	err := runResponseMismatchCase(t, wrapperspb.String("actual"), wrapperspb.String("expected"), applyRunCasesOptions(nil))
-	require.Error(t, err)
-
-	dumpJSON := extractResponseDumpJSON(t, err.Error())
-	require.JSONEq(t, `"actual"`, dumpJSON)
-	require.NotContains(t, dumpJSON, "state")
-	require.NotContains(t, dumpJSON, "sizeCache")
-	require.NotContains(t, dumpJSON, "unknownFields")
 }
 
 // TestRunCases_ResponseDumpEnvSkipsExpectedResponseNormalization checks that dump mode

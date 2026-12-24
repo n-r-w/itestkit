@@ -3,7 +3,7 @@ package httpmock
 import (
 	"maps"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // NewRegistry returns a registry with preset HTTP mock handlers and custom handlers.

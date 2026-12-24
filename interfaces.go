@@ -1,6 +1,6 @@
 package itestkit
 
-//go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock.go -package=itestkit
+//go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock_test.go -package=itestkit
 
 import (
 	"context"

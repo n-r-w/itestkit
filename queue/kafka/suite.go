@@ -1,5 +1,5 @@
-// Package kafkaproducer contains helpers for running Kafka in tests and checking outbound messages.
-package kafkaproducer
+// Package kafka contains helpers for running Kafka in tests and checking outbound messages.
+package kafka
 
 import (
 	"context"

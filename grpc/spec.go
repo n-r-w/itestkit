@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/n-r-w/itestkit"
-	"github.com/n-r-w/itestkit/internal/protojsonview"
+	"github.com/n-r-w/itestkit/grpc/v2/internal/protojsonview"
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/protobuf/proto"
 )
 
