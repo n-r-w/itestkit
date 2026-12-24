@@ -209,6 +209,9 @@ func mapStep[C any](raw *stepFile, registry HandlerRegistry[C], cfg loadCasesCon
 		return Step[C]{}, fmt.Errorf("unsupported handler %q; supported handlers: %s: %w",
 			name, strings.Join(slices.Sorted(slices.Values(registry.Supported())), ", "), err)
 	}
+	if validationErr := validateHandlerStepKind(handler, kind); validationErr != nil {
+		return Step[C]{}, fmt.Errorf("handler %q cannot run as %q: %w", name, kind, validationErr)
+	}
 	request, err := loadRequest(raw.Request, handler)
 	if err != nil {
 		return Step[C]{}, fmt.Errorf("request: %w", err)

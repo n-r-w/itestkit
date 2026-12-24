@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 )
 
 // MatchMode selects how expected JSON is compared with actual JSON-safe data.
@@ -62,16 +63,32 @@ func walkMatchTree(expected, actual any, mode MatchMode, path string, checkLiter
 		return walkMatchObject(want, got, mode, path, checkLiterals)
 	case []any:
 		got, ok := actual.([]any)
-		if checkLiterals && (!ok || len(want) != len(got)) {
+		if !ok && checkLiterals {
+			return nil, fmt.Errorf("%s: type mismatch: expected array, got %T", path, actual)
+		}
+		if checkLiterals && len(want) != len(got) {
 			return nil, fmt.Errorf("%s: array length mismatch: expected %d, got %d", path, len(want), len(got))
 		}
 		return walkMatchArray(want, got, mode, path, checkLiterals)
 	default:
 		// Only JSON scalars reach this branch; an actual container has a different dynamic type.
 		if checkLiterals && expected != actual {
-			return nil, fmt.Errorf("%s: value mismatch: expected %v, got %v", path, expected, actual)
+			return nil, fmt.Errorf("%s: value mismatch: expected %s, got %s",
+				path, describeJSONValue(expected), describeJSONValue(actual))
 		}
 		return expected, nil
+	}
+}
+
+// describeJSONValue distinguishes JSON strings, nulls and unquoted scalar tokens in diagnostics.
+func describeJSONValue(value any) string {
+	switch value := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return strconv.Quote(value)
+	default:
+		return fmt.Sprint(value)
 	}
 }
 

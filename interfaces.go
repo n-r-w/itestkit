@@ -28,6 +28,19 @@ type Handler[C any] interface {
 	NormalizeResponse(response any) (any, error)
 }
 
+// StepKindValidator is an optional interface implemented by handlers that restrict which step kinds may invoke them.
+type StepKindValidator interface {
+	ValidateStepKind(kind StepKind) error
+}
+
+// validateHandlerStepKind applies the handler's optional role restriction at either entry point.
+func validateHandlerStepKind[C any](handler Handler[C], stepKind StepKind) error {
+	if validator, ok := handler.(StepKindValidator); ok {
+		return validator.ValidateStepKind(stepKind)
+	}
+	return nil
+}
+
 // HandlerRegistry resolves handlers by name and reports supported names.
 type HandlerRegistry[C any] interface {
 	// Resolve returns a handler by name.

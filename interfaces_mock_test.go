@@ -157,6 +157,44 @@ func (mr *MockHandlerMockRecorder[C]) NormalizeResponse(response any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NormalizeResponse", reflect.TypeOf((*MockHandler[C])(nil).NormalizeResponse), response)
 }
 
+// MockStepKindValidator is a mock of StepKindValidator interface.
+type MockStepKindValidator struct {
+	ctrl     *gomock.Controller
+	recorder *MockStepKindValidatorMockRecorder
+	isgomock struct{}
+}
+
+// MockStepKindValidatorMockRecorder is the mock recorder for MockStepKindValidator.
+type MockStepKindValidatorMockRecorder struct {
+	mock *MockStepKindValidator
+}
+
+// NewMockStepKindValidator creates a new mock instance.
+func NewMockStepKindValidator(ctrl *gomock.Controller) *MockStepKindValidator {
+	mock := &MockStepKindValidator{ctrl: ctrl}
+	mock.recorder = &MockStepKindValidatorMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockStepKindValidator) EXPECT() *MockStepKindValidatorMockRecorder {
+	return m.recorder
+}
+
+// ValidateStepKind mocks base method.
+func (m *MockStepKindValidator) ValidateStepKind(kind StepKind) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateStepKind", kind)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateStepKind indicates an expected call of ValidateStepKind.
+func (mr *MockStepKindValidatorMockRecorder) ValidateStepKind(kind any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateStepKind", reflect.TypeOf((*MockStepKindValidator)(nil).ValidateStepKind), kind)
+}
+
 // MockHandlerRegistry is a mock of HandlerRegistry interface.
 type MockHandlerRegistry[C any] struct {
 	ctrl     *gomock.Controller

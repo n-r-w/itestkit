@@ -62,6 +62,9 @@ func executeCaseStep[C any](ctx context.Context, harness C, step Step[C], output
 	if step.Handler == nil {
 		return failedStep(failureFramework, errors.New("handler is nil"))
 	}
+	if err := validateHandlerStepKind(step.Handler, step.Kind); err != nil {
+		return failedStep(failureFramework, err)
+	}
 	request, err := resolveStepRequest(step, outputs)
 	if err != nil {
 		return failedStep(failureFramework, fmt.Errorf("resolve request: %w", err))
@@ -72,7 +75,7 @@ func executeCaseStep[C any](ctx context.Context, harness C, step Step[C], output
 		if resolveErr != nil {
 			return failedStep(failureFramework, resolveErr)
 		}
-		step.expect = &responseExpectation{value: value, form: expectedExpression}
+		step.expect = &responseExpectation{value: value, form: expectedExpression, decodedRootNull: false}
 	}
 	if step.Kind == StepKindAwait {
 		return executeAwaitStep(ctx, harness, step, inspector)
@@ -83,11 +86,13 @@ func executeCaseStep[C any](ctx context.Context, harness C, step Step[C], output
 // invokeStep invokes the handler once and applies the appropriate step expectation.
 func invokeStep[C any](ctx context.Context, harness C, step Step[C], inspector ErrorInspector) stepOutcome {
 	raw, err := step.Handler.Invoke(ctx, harness, step.Request)
-	if step.expectError != nil {
-		// A timeout raised by our own deadline is not a matching handler result.
-		if step.Kind == StepKindAwait && ctx.Err() != nil {
-			return failedStep(failureRetry, ctx.Err())
+	// Neither a late response nor a timeout raised by the runner is evidence of a match.
+	if step.Kind == StepKindAwait && (step.expect != nil || step.expectError != nil) {
+		if expiry := awaitExpiry(ctx); expiry != nil {
+			return failedStep(failureRetry, expiry)
 		}
+	}
+	if step.expectError != nil {
 		if mismatch := step.expectError.match(inspector, err); mismatch != nil {
 			return failedStep(failureExpectation, mismatch)
 		}
@@ -182,15 +187,15 @@ func executeAwaitStep[C any](ctx context.Context, harness C, step Step[C], inspe
 	// Only the engine controls retry scheduling, even if a handler returns a backoff control error.
 	retrySignal := errors.New("await attempt did not match")
 	operation := func() (stepOutcome, error) {
-		if err := awaitCtx.Err(); err != nil {
-			return failedStep(failureRetry, err), err
+		if expiry := awaitExpiry(awaitCtx); expiry != nil {
+			return failedStep(failureRetry, expiry), backoff.Permanent(expiry)
 		}
 		outcome := invokeStep(awaitCtx, harness, step, inspector)
 		state.record(outcome)
 		if outcome.failure == nil {
 			return outcome, nil
 		}
-		if outcome.failure.kind == failureFramework {
+		if outcome.failure.kind == failureFramework || outcome.failure.kind == failureRetry {
 			return outcome, backoff.Permanent(outcome.failure.err)
 		}
 		return outcome, retrySignal
@@ -204,22 +209,45 @@ func executeAwaitStep[C any](ctx context.Context, harness C, step Step[C], inspe
 	}
 	// An expectation-free observation may succeed precisely once the window ends.
 	if allowFinalProbe(awaitCtx, ctx, step, state.attempts) {
-		final := invokeStep(awaitCtx, harness, step, inspector)
-		state.record(final)
-		if final.failure == nil || final.failure.kind == failureFramework {
-			return final
+		// The legacy probe receives a canceled context even if the deadline timer is still publishing it.
+		<-awaitCtx.Done()
+		if awaitExpiry(ctx) == nil {
+			final := invokeStep(awaitCtx, harness, step, inspector)
+			state.record(final)
+			if final.failure == nil || final.failure.kind == failureFramework {
+				return final
+			}
 		}
 	}
-	cause := context.Cause(awaitCtx)
-	if cause == nil {
-		cause = backoff.ErrExhausted
-	}
+	cause := awaitExhaustionCause(awaitCtx, outcome.failure)
 	return failedStep(failureRetry, state.exhaustion(retry, cause))
 }
 
-// allowFinalProbe preserves the legacy observation-window probe but not after parent cancellation.
+// awaitExhaustionCause preserves context expiry even before cancellation is published.
+func awaitExhaustionCause(ctx context.Context, failure *stepFailure) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	if failure != nil && failure.kind == failureRetry {
+		return failure.err
+	}
+	return backoff.ErrExhausted
+}
+
+// awaitExpiry checks the wall clock too: an I/O timeout can beat the context's cancellation callback.
+func awaitExpiry(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// allowFinalProbe preserves the legacy observation-window probe but not after parent expiry.
 func allowFinalProbe[C any](awaitCtx, parent context.Context, step Step[C], attempts int) bool {
-	return errors.Is(awaitCtx.Err(), context.DeadlineExceeded) && parent.Err() == nil &&
+	return errors.Is(awaitExpiry(awaitCtx), context.DeadlineExceeded) && awaitExpiry(parent) == nil &&
 		step.expect == nil && step.expectError == nil && (step.Retry.MaxAttempts == 0 || attempts < step.Retry.MaxAttempts)
 }
 

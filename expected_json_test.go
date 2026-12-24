@@ -259,6 +259,42 @@ func TestExpandedMatchers(t *testing.T) {
 	}
 }
 
+// TestMatchExpectedJSON_NestedUnorderedDuplicates requires distinct matches even in nested arrays.
+func TestMatchExpectedJSON_NestedUnorderedDuplicates(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	want := mustDecodeExpectedJSON(t, `{"$unordered":[{"$unordered":[1,1]},{"$unordered":[1,1]}]}`)
+	for _, mode := range []MatchMode{MatchModeExact, MatchModePartial} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			// Act
+			allMatch := MatchExpectedJSON(want, mustDecodeExpectedJSON(t, `[[1,1],[1,1]]`), mode)
+			oneMatches := MatchExpectedJSON(want, mustDecodeExpectedJSON(t, `[[1,1],[1,2]]`), mode)
+
+			// Assert
+			require.NoError(t, allMatch)
+			require.Error(t, oneMatches)
+		})
+	}
+}
+
+// TestMatchExpectedJSON_PartialDiagnostics distinguishes scalar and array types in a mismatch.
+func TestMatchExpectedJSON_PartialDiagnostics(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	number := mustDecodeExpectedJSON(t, `1`)
+	empty := mustDecodeExpectedJSON(t, `[]`)
+
+	// Act
+	scalarErr := MatchExpectedJSON(number, "1", MatchModePartial)
+	arrayErr := MatchExpectedJSON(empty, nil, MatchModePartial)
+
+	// Assert
+	require.ErrorContains(t, scalarErr, `expected 1, got "1"`)
+	require.ErrorContains(t, arrayErr, "type mismatch: expected array")
+	require.NotContains(t, arrayErr.Error(), "length mismatch")
+}
+
 // mustDecodeExpectedJSON decodes JSON templates for matcher API tests.
 func mustDecodeExpectedJSON(t *testing.T, raw string) any {
 	t.Helper()

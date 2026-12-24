@@ -574,24 +574,6 @@ func assertCaseResponse[C any](testCase Case[C], outputs map[string]any) error {
 	return nil
 }
 
-// constructResponseExpectation supports cases assembled directly in Go.
-func constructResponseExpectation(response any, mode MatchMode) (*responseExpectation, error) {
-	// An exact user-defined Go response is decoded already. Recognize matchers only
-	// in the canonical projection, never in the case's observed outputs.
-	tree, err := NormalizeJSONValue(response)
-	if err != nil {
-		return nil, err
-	}
-	marked, hasMatcher := markMatchers(tree)
-	if hasMatcher || mode == MatchModePartial {
-		if validateErr := validateMatchTree(marked, mode, "$", false); validateErr != nil {
-			return nil, validateErr
-		}
-		return &responseExpectation{value: marked, form: expectedExpression}, nil
-	}
-	return &responseExpectation{value: response, form: expectedDecoded}, nil
-}
-
 // caseResponseTarget selects an explicit output, the last output-producing action,
 // or, in dump mode, the last output-producing non-cleanup step.
 func caseResponseTarget[C any](testCase Case[C], outputs map[string]any, dump bool) (Step[C], any, error) {

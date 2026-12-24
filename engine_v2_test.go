@@ -130,6 +130,7 @@ func TestV2FailureProvenance(t *testing.T) {
 	}{
 		{name: "mismatched step status", steps: `{"id":"a","kind":"action","handler":"invoke","request":"error","expect_error":{"code":"DeadlineExceeded"}}`, assertion: `{"code":"ERROR"}`, diagnostic: "DeadlineExceeded", inspect: true},
 		{name: "matched step error still runs cleanup", steps: `{"id":"a","kind":"action","handler":"invoke","request":"error","expect_error":{"code":"ERROR"}},{"id":"b","kind":"cleanup","handler":"invoke","request":"cleanup"}`, assertion: `{"code":"OK"}`, diagnostic: "cleanup", inspect: true},
+		{name: "consumed error cannot satisfy top-level status", steps: `{"id":"a","kind":"action","handler":"invoke","request":"error","expect_error":{"code":"ERROR"}}`, assertion: `{"code":"ERROR"}`, diagnostic: "got nil", inspect: true},
 		{name: "framework error cannot satisfy status", steps: `{"id":"a","kind":"action","handler":"invoke","request":"{{steps.missing.response}}"}`, assertion: `{"code":"ERROR"}`, diagnostic: "missing", inspect: false},
 		{name: "expired deadline cannot satisfy await", steps: `{"id":"a","kind":"await","handler":"invoke","request":"deadline","expect_error":{"code":"DeadlineExceeded"},"retry":{"timeout_ms":4,"interval_ms":1}}`, assertion: `{"code":"OK"}`, diagnostic: "retry exhausted", inspect: false},
 		{name: "retry exhaustion cannot satisfy status", steps: `{"id":"a","kind":"await","handler":"invoke","request":"error","retry":{"timeout_ms":500,"interval_ms":1,"max_attempts":1}}`, assertion: `{"code":"ERROR"}`, diagnostic: "retry exhausted", inspect: false},
@@ -178,6 +179,92 @@ func TestV2FailureProvenance(t *testing.T) {
 	}
 }
 
+// pendingDeadlineContext exposes a deadline without publishing its cancellation.
+type pendingDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+// pendingDeadlineContextCheck verifies the test context implements context.Context.
+var _ context.Context = pendingDeadlineContext{}
+
+// Deadline reports when the simulated I/O budget expires.
+func (ctx pendingDeadlineContext) Deadline() (time.Time, bool) { return ctx.deadline, true }
+
+// TestV2AwaitUnpublishedDeadline excludes both attempts admitted late and errors returned late.
+func TestV2AwaitUnpublishedDeadline(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+		calls  int
+	}{
+		{name: "expired before invocation", budget: 0, calls: 0},
+		{name: "expires during invocation", budget: time.Millisecond, calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// Arrange
+				ctx := pendingDeadlineContext{Context: t.Context(), deadline: time.Now().Add(tc.budget)}
+				calls := 0
+				registry := NewMapRegistry(map[string]Handler[any]{
+					"poll": JSONHandler(func(context.Context, any, struct{}) (any, error) {
+						calls++
+						time.Sleep(time.Millisecond)
+						return nil, context.DeadlineExceeded
+					}),
+				})
+				fixture := v2Fixture(`{"name":"pending timer","steps":[
+					{"id":"poll","kind":"await","handler":"poll","request":{},"retry":{"timeout_ms":10,"interval_ms":1},
+					 "expect_error":{"code":"DeadlineExceeded"}}]}`)
+				codec := NewMockStatusCodec(gomock.NewController(t))
+				codec.EXPECT().Success().Return("OK")
+				codec.EXPECT().Parse("DeadlineExceeded").Return("DeadlineExceeded", nil)
+				cases, err := LoadCases(fixture, ".", registry, WithStatusCodec(codec))
+				require.NoError(t, err)
+				inspector := NewMockErrorInspector(gomock.NewController(t))
+
+				// Act
+				err = runCase(ctx, t, cases[0], newMockHarnessFactoryForV2(t), inspector, defaultRunCasesConfig())
+
+				// Assert
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorContains(t, err, "retry exhausted")
+				require.Equal(t, tc.calls, calls)
+			})
+		})
+	}
+}
+
+// TestV2AwaitLateResponse rejects a matching response from an expired attempt.
+func TestV2AwaitLateResponse(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// Arrange
+		calls := 0
+		registry := NewMapRegistry(map[string]Handler[any]{
+			"poll": JSONHandler(func(ctx context.Context, _ any, _ struct{}) (bool, error) {
+				calls++
+				<-ctx.Done()
+				return true, nil
+			}),
+		})
+		fixture := v2Fixture(`{"name":"late","steps":[
+			{"id":"poll","kind":"await","handler":"poll","request":{},"expect":true,
+			 "retry":{"timeout_ms":2,"interval_ms":1}}]}`)
+
+		// Act
+		err := runV2Fixture(t, fixture, registry, AlwaysOKStatus(), nil, defaultRunCasesConfig())
+
+		// Assert
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "retry exhausted")
+		require.NotContains(t, err.Error(), "last_response=")
+		require.Equal(t, 1, calls)
+	})
+}
+
 // TestV2HandlerDefaults exercises typed adaptation, status parsing and the no-op lifecycle.
 func TestV2HandlerDefaults(t *testing.T) {
 	t.Parallel()
@@ -211,6 +298,46 @@ func TestV2HandlerDefaults(t *testing.T) {
 	got, err := handler.NormalizeResponse(resp)
 	require.NoError(t, err)
 	require.Equal(t, JSONNumber("9007199254740994"), got)
+}
+
+// TestV2LosslessTemplatedRequest checks exact numbers across template substitution and typed invocation.
+func TestV2LosslessTemplatedRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, expectedID string
+		matches          bool
+	}{
+		{name: "original ID", expectedID: "9007199254740993", matches: true},
+		{name: "adjacent ID", expectedID: "9007199254740992", matches: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			var received map[string]any
+			registry := NewMapRegistry(map[string]Handler[any]{
+				"seed": JSONHandler(func(context.Context, any, struct{}) (int64, error) { return 9007199254740993, nil }),
+				"echo": JSONHandler(func(_ context.Context, _ any, request map[string]any) (map[string]any, error) {
+					received = request
+					return request, nil
+				}),
+			})
+			fixture := v2Fixture(`{"name":"lossless ID","steps":[
+				{"id":"seed","kind":"prepare","handler":"seed","request":{}},
+				{"id":"echo","kind":"action","handler":"echo","request":{"id":"{{steps.seed.response}}","value":1.00},
+				 "expect_mode":"partial","expect":{"id":` + tc.expectedID + `}}]}`)
+
+			// Act
+			err := runV2Fixture(t, fixture, registry, AlwaysOKStatus(), nil, defaultRunCasesConfig())
+
+			// Assert
+			if tc.matches {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "response partial mismatch")
+			}
+			require.Equal(t, map[string]any{"id": JSONNumber("9007199254740993"), "value": JSONNumber("1.00")}, received)
+		})
+	}
 }
 
 // TestV2DateExpectationMatrix exercises all six paths against a custom date codec.
@@ -266,6 +393,60 @@ func TestV2DateExpectationMatrix(t *testing.T) {
 			// Assert
 			require.Equal(t, tc.totalDecodes, decodes)
 		})
+	}
+}
+
+// TestV2ExactNullIntent checks static and templated nulls against a decoder that returns int zero.
+func TestV2ExactNullIntent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		actual     any
+		matches    bool
+	}{
+		{name: "static null matches null", want: `null`, actual: nil, matches: true},
+		{name: "static null rejects zero", want: `null`, actual: 0, matches: false},
+		{name: "templated null matches null", want: `"{{steps.seed.response}}"`, actual: nil, matches: true},
+		{name: "templated null rejects zero", want: `"{{steps.seed.response}}"`, actual: 0, matches: false},
+		{name: "literal zero matches zero", want: `0`, actual: 0, matches: true},
+	} {
+		for _, target := range []string{"step", "case"} {
+			t.Run(tc.name+"/"+target, func(t *testing.T) {
+				t.Parallel()
+				// Arrange
+				handler := NewMockHandler[any](gomock.NewController(t))
+				handler.EXPECT().DecodeRequest(gomock.Any()).Return(nil, nil)
+				handler.EXPECT().DecodeExpectedResponse(gomock.Any()).DoAndReturn(func(raw jsontext.Value) (any, error) {
+					var value int
+					err := DecodeStrictJSON(raw, &value)
+					return value, err
+				})
+				handler.EXPECT().Invoke(gomock.Any(), nil, nil).Return(tc.actual, nil)
+				handler.EXPECT().NormalizeResponse(gomock.Any()).Times(2).DoAndReturn(identityResponse)
+				registry := NewMapRegistry(map[string]Handler[any]{
+					"seed":  JSONHandler(func(_ context.Context, _ any, request any) (any, error) { return request, nil }),
+					"typed": handler,
+				})
+				fixture := `{"name":"exact null","steps":[
+					{"id":"seed","kind":"prepare","handler":"seed","request":null},
+					{"id":"actual","kind":"action","handler":"typed","request":{}`
+				if target == "step" {
+					fixture += `,"expect":` + tc.want + `}]}`
+				} else {
+					fixture += `}],"assert":{"code":"OK","response":` + tc.want + `}}`
+				}
+
+				// Act
+				err := runV2Fixture(t, v2Fixture(fixture), registry, AlwaysOKStatus(), nil, defaultRunCasesConfig())
+
+				// Assert
+				if tc.matches {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "response mismatch")
+				}
+			})
+		}
 	}
 }
 
@@ -426,6 +607,44 @@ func TestV2TemplateOutputSnapshot(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestV2InvalidRequestInterpolation rejects malformed references and embedded nonscalars before invocation.
+func TestV2InvalidRequestInterpolation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, token, diagnostic string
+		seed                    any
+		malformed               bool
+	}{
+		{name: "unclosed", token: "{{steps.seed.response", diagnostic: "unclosed or nested step template", seed: nil, malformed: true},
+		{name: "nested reference", token: "{{steps.{{steps.seed.response}}", diagnostic: "unclosed or nested step template", seed: nil, malformed: true},
+		{name: "embedded null", token: "{{steps.seed.response}}", diagnostic: "interpolation requires", seed: nil, malformed: false},
+		{name: "embedded object", token: "{{steps.seed.response}}", diagnostic: "interpolation requires", seed: map[string]any{}, malformed: false},
+		{name: "embedded array", token: "{{steps.seed.response}}", diagnostic: "interpolation requires", seed: []any{}, malformed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			registry := NewMapRegistry(map[string]Handler[any]{
+				"seed":  JSONHandler(func(context.Context, any, struct{}) (any, error) { return tc.seed, nil }),
+				"never": NewMockHandler[any](gomock.NewController(t)),
+			})
+			fixture := v2Fixture(`{"name":"invalid template","steps":[
+				{"id":"seed","kind":"prepare","handler":"seed","request":{}},
+				{"id":"use","kind":"action","handler":"never","request":"prefix-` + tc.token + `","expect_mode":"partial","expect":null}]}`)
+
+			// Act
+			cases, err := LoadCases(fixture, ".", registry)
+			if !tc.malformed {
+				require.NoError(t, err)
+				err = runCase(t.Context(), t, cases[0], newMockHarnessFactoryForV2(t), nil, defaultRunCasesConfig())
+			}
+
+			// Assert
+			require.ErrorContains(t, err, tc.diagnostic)
+		})
+	}
+}
+
 // TestV2InvalidAwaitMatcher verifies that invalid interpolated regex syntax is not retried.
 func TestV2InvalidAwaitMatcher(t *testing.T) {
 	t.Parallel()
@@ -502,9 +721,13 @@ func runV2Fixture(t *testing.T, fixture fstest.MapFS, registry HandlerRegistry[a
 	t.Helper()
 	cases, err := LoadCases(fixture, ".", registry, WithStatusCodec(codec))
 	require.NoError(t, err)
-	factory := newMockHarnessFactory(gomock.NewController(t))
-	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Return(nil)
-	return runCase(t.Context(), t, cases[0], factory, inspector, config)
+	return runCase(t.Context(), t, cases[0], newMockHarnessFactoryForV2(t), inspector, config)
+}
+
+// newMockHarnessFactoryForV2 adapts a single suite harness creation for direct case execution.
+func newMockHarnessFactoryForV2(t *testing.T) testHarnessFactory {
+	t.Helper()
+	return testHarnessFactory{MockSuiteCaseHarnessFactory: newV2Harness(t)}
 }
 
 // newV2Harness expects exactly one case harness to be created.

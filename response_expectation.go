@@ -24,6 +24,8 @@ type responseExpectation struct {
 	value any
 	// form selects the remaining work, if any, before comparison.
 	form expectationForm
+	// decodedRootNull preserves explicit root null when a typed decoder returns a non-null Go value.
+	decodedRootNull bool
 }
 
 // loadResponseExpectation implements the load half of the exact/partial evaluation matrix.
@@ -40,13 +42,13 @@ func loadResponseExpectation[C any](raw jsontext.Value, mode MatchMode, handler 
 		return nil, err
 	}
 	if compiler.dynamic {
-		return &responseExpectation{value: expr, form: expectedTemplated}, nil
+		return &responseExpectation{value: expr, form: expectedTemplated, decodedRootNull: false}, nil
 	}
 	if validateErr := validateMatchTree(expr, mode, "$", false); validateErr != nil {
 		return nil, validateErr
 	}
 	if mode == MatchModePartial || hasMatcher {
-		return &responseExpectation{value: expr, form: expectedExpression}, nil
+		return &responseExpectation{value: expr, form: expectedExpression, decodedRootNull: false}, nil
 	}
 	if compiler.escaped {
 		raw, err = json.Marshal(expr, json.Deterministic(true))
@@ -58,7 +60,25 @@ func loadResponseExpectation[C any](raw jsontext.Value, mode MatchMode, handler 
 	if err != nil {
 		return nil, err
 	}
-	return &responseExpectation{value: value, form: expectedDecoded}, nil
+	return &responseExpectation{value: value, form: expectedDecoded, decodedRootNull: tree == nil}, nil
+}
+
+// constructResponseExpectation supports cases assembled directly in Go.
+func constructResponseExpectation(response any, mode MatchMode) (*responseExpectation, error) {
+	// An exact user-defined Go response is decoded already. Recognize matchers only
+	// in the canonical projection, never in the case's observed outputs.
+	tree, err := NormalizeJSONValue(response)
+	if err != nil {
+		return nil, err
+	}
+	marked, hasMatcher := markMatchers(tree)
+	if hasMatcher || mode == MatchModePartial {
+		if validateErr := validateMatchTree(marked, mode, "$", false); validateErr != nil {
+			return nil, validateErr
+		}
+		return &responseExpectation{value: marked, form: expectedExpression, decodedRootNull: false}, nil
+	}
+	return &responseExpectation{value: response, form: expectedDecoded, decodedRootNull: false}, nil
 }
 
 // resolved binds a templated expectation and validates resolved matcher arguments.
@@ -91,12 +111,17 @@ func evaluateResponse[C any](expect responseExpectation, mode MatchMode, handler
 		}
 		return nil
 	}
-	return evaluateExactResponse(expect.form, handler, value, actual)
+	expect.value = value
+	return evaluateExactResponse(expect, handler, actual)
 }
 
 // evaluateExactResponse materializes matchers before typed decoding, then compares canonical JSON.
-func evaluateExactResponse[C any](form expectationForm, handler Handler[C], expected, actual any) *stepFailure {
-	if form != expectedDecoded {
+func evaluateExactResponse[C any](expect responseExpectation, handler Handler[C], actual any) *stepFailure {
+	expected := expect.value
+	rootNull := expect.decodedRootNull
+	if expect.form != expectedDecoded {
+		// Check the resolved expression, not a matcher's materialized value or a decoder's zero value.
+		rootNull = expected == nil
 		materialized, err := walkMatchTree(expected, actual, MatchModeExact, "$", false)
 		if err != nil {
 			return newStepFailure(failureExpectation, err)
@@ -109,6 +134,9 @@ func evaluateExactResponse[C any](form expectationForm, handler Handler[C], expe
 	normalized, err := handler.NormalizeResponse(expected)
 	if err != nil {
 		return newStepFailure(failureFramework, fmt.Errorf("normalize expected response: %w", err))
+	}
+	if rootNull {
+		normalized = nil
 	}
 	want, err := NormalizeJSONValue(normalized)
 	if err != nil {

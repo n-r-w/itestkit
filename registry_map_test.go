@@ -1,6 +1,7 @@
 package itestkit
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,7 +18,13 @@ func TestComposeRegistries(t *testing.T) {
 	left.EXPECT().Supported().Return([]string{"b"})
 	left.EXPECT().Resolve("dynamic").Return(handler, nil)
 	left.EXPECT().Resolve("a").AnyTimes().Return(NewMockHandler[string](ctrl), nil)
-	right := NewMapRegistry(map[string]Handler[string]{"a": handler})
+	right := NewMockHandlerRegistry[string](ctrl)
+	right.EXPECT().Supported().Return([]string{"a"}).Times(3)
+	right.EXPECT().Resolve("a").Return(handler, nil)
+	gomock.InOrder(
+		left.EXPECT().Resolve("fallback").Return(nil, errors.New("not handled here")),
+		right.EXPECT().Resolve("fallback").Return(handler, nil),
+	)
 
 	// Act
 	composed, err := ComposeRegistries[string](left, right)
@@ -32,6 +39,9 @@ func TestComposeRegistries(t *testing.T) {
 	dynamic, err := composed.Resolve("dynamic")
 	require.NoError(t, err)
 	require.Same(t, handler, dynamic)
+	fallback, err := composed.Resolve("fallback")
+	require.NoError(t, err)
+	require.Same(t, handler, fallback)
 	require.ErrorContains(t, duplicate, `"a"`)
 }
 
