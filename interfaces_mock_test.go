@@ -11,7 +11,7 @@ package itestkit
 
 import (
 	context "context"
-	json "encoding/json"
+	jsontext "encoding/json/jsontext"
 	fs "io/fs"
 	reflect "reflect"
 	testing "testing"
@@ -98,7 +98,7 @@ func (m *MockHandler[C]) EXPECT() *MockHandlerMockRecorder[C] {
 }
 
 // DecodeExpectedResponse mocks base method.
-func (m *MockHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (m *MockHandler[C]) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "DecodeExpectedResponse", raw)
 	ret0, _ := ret[0].(any)
@@ -113,7 +113,7 @@ func (mr *MockHandlerMockRecorder[C]) DecodeExpectedResponse(raw any) *gomock.Ca
 }
 
 // DecodeRequest mocks base method.
-func (m *MockHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
+func (m *MockHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "DecodeRequest", raw)
 	ret0, _ := ret[0].(any)
@@ -210,44 +210,6 @@ func (mr *MockHandlerRegistryMockRecorder[C]) Supported() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Supported", reflect.TypeOf((*MockHandlerRegistry[C])(nil).Supported))
 }
 
-// MockHarnessFactory is a mock of HarnessFactory interface.
-type MockHarnessFactory[C any] struct {
-	ctrl     *gomock.Controller
-	recorder *MockHarnessFactoryMockRecorder[C]
-	isgomock struct{}
-}
-
-// MockHarnessFactoryMockRecorder is the mock recorder for MockHarnessFactory.
-type MockHarnessFactoryMockRecorder[C any] struct {
-	mock *MockHarnessFactory[C]
-}
-
-// NewMockHarnessFactory creates a new mock instance.
-func NewMockHarnessFactory[C any](ctrl *gomock.Controller) *MockHarnessFactory[C] {
-	mock := &MockHarnessFactory[C]{ctrl: ctrl}
-	mock.recorder = &MockHarnessFactoryMockRecorder[C]{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockHarnessFactory[C]) EXPECT() *MockHarnessFactoryMockRecorder[C] {
-	return m.recorder
-}
-
-// New mocks base method.
-func (m *MockHarnessFactory[C]) New(t *testing.T) C {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "New", t)
-	ret0, _ := ret[0].(C)
-	return ret0
-}
-
-// New indicates an expected call of New.
-func (mr *MockHarnessFactoryMockRecorder[C]) New(t any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "New", reflect.TypeOf((*MockHarnessFactory[C])(nil).New), t)
-}
-
 // MockSuiteLifecycle is a mock of SuiteLifecycle interface.
 type MockSuiteLifecycle[SC any] struct {
 	ctrl     *gomock.Controller
@@ -340,94 +302,94 @@ func (mr *MockSuiteCaseHarnessFactoryMockRecorder[SC, C]) NewCaseHarness(t, suit
 }
 
 // MockStatusCodec is a mock of StatusCodec interface.
-type MockStatusCodec[S comparable] struct {
+type MockStatusCodec struct {
 	ctrl     *gomock.Controller
-	recorder *MockStatusCodecMockRecorder[S]
+	recorder *MockStatusCodecMockRecorder
 	isgomock struct{}
 }
 
 // MockStatusCodecMockRecorder is the mock recorder for MockStatusCodec.
-type MockStatusCodecMockRecorder[S comparable] struct {
-	mock *MockStatusCodec[S]
+type MockStatusCodecMockRecorder struct {
+	mock *MockStatusCodec
 }
 
 // NewMockStatusCodec creates a new mock instance.
-func NewMockStatusCodec[S comparable](ctrl *gomock.Controller) *MockStatusCodec[S] {
-	mock := &MockStatusCodec[S]{ctrl: ctrl}
-	mock.recorder = &MockStatusCodecMockRecorder[S]{mock}
+func NewMockStatusCodec(ctrl *gomock.Controller) *MockStatusCodec {
+	mock := &MockStatusCodec{ctrl: ctrl}
+	mock.recorder = &MockStatusCodecMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockStatusCodec[S]) EXPECT() *MockStatusCodecMockRecorder[S] {
+func (m *MockStatusCodec) EXPECT() *MockStatusCodecMockRecorder {
 	return m.recorder
 }
 
 // Parse mocks base method.
-func (m *MockStatusCodec[S]) Parse(raw string) (S, error) {
+func (m *MockStatusCodec) Parse(raw string) (string, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Parse", raw)
-	ret0, _ := ret[0].(S)
+	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Parse indicates an expected call of Parse.
-func (mr *MockStatusCodecMockRecorder[S]) Parse(raw any) *gomock.Call {
+func (mr *MockStatusCodecMockRecorder) Parse(raw any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Parse", reflect.TypeOf((*MockStatusCodec[S])(nil).Parse), raw)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Parse", reflect.TypeOf((*MockStatusCodec)(nil).Parse), raw)
 }
 
 // Success mocks base method.
-func (m *MockStatusCodec[S]) Success() S {
+func (m *MockStatusCodec) Success() string {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Success")
-	ret0, _ := ret[0].(S)
+	ret0, _ := ret[0].(string)
 	return ret0
 }
 
 // Success indicates an expected call of Success.
-func (mr *MockStatusCodecMockRecorder[S]) Success() *gomock.Call {
+func (mr *MockStatusCodecMockRecorder) Success() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Success", reflect.TypeOf((*MockStatusCodec[S])(nil).Success))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Success", reflect.TypeOf((*MockStatusCodec)(nil).Success))
 }
 
 // MockErrorInspector is a mock of ErrorInspector interface.
-type MockErrorInspector[S comparable] struct {
+type MockErrorInspector struct {
 	ctrl     *gomock.Controller
-	recorder *MockErrorInspectorMockRecorder[S]
+	recorder *MockErrorInspectorMockRecorder
 	isgomock struct{}
 }
 
 // MockErrorInspectorMockRecorder is the mock recorder for MockErrorInspector.
-type MockErrorInspectorMockRecorder[S comparable] struct {
-	mock *MockErrorInspector[S]
+type MockErrorInspectorMockRecorder struct {
+	mock *MockErrorInspector
 }
 
 // NewMockErrorInspector creates a new mock instance.
-func NewMockErrorInspector[S comparable](ctrl *gomock.Controller) *MockErrorInspector[S] {
-	mock := &MockErrorInspector[S]{ctrl: ctrl}
-	mock.recorder = &MockErrorInspectorMockRecorder[S]{mock}
+func NewMockErrorInspector(ctrl *gomock.Controller) *MockErrorInspector {
+	mock := &MockErrorInspector{ctrl: ctrl}
+	mock.recorder = &MockErrorInspectorMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockErrorInspector[S]) EXPECT() *MockErrorInspectorMockRecorder[S] {
+func (m *MockErrorInspector) EXPECT() *MockErrorInspectorMockRecorder {
 	return m.recorder
 }
 
 // FromError mocks base method.
-func (m *MockErrorInspector[S]) FromError(err error) (S, string, bool) {
+func (m *MockErrorInspector) FromError(err error) (string, string, bool) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FromError", err)
-	ret0, _ := ret[0].(S)
+	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(string)
 	ret2, _ := ret[2].(bool)
 	return ret0, ret1, ret2
 }
 
 // FromError indicates an expected call of FromError.
-func (mr *MockErrorInspectorMockRecorder[S]) FromError(err any) *gomock.Call {
+func (mr *MockErrorInspectorMockRecorder) FromError(err any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FromError", reflect.TypeOf((*MockErrorInspector[S])(nil).FromError), err)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FromError", reflect.TypeOf((*MockErrorInspector)(nil).FromError), err)
 }

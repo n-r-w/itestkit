@@ -4,7 +4,7 @@ package itestkit
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"io/fs"
 	"testing"
 )
@@ -18,12 +18,13 @@ type CaseSource interface {
 // Handler is responsible for decoding the payload, calling the handler and normalizing the response.
 type Handler[C any] interface {
 	// DecodeRequest converts the raw JSON of the request to the type expected by the handler.
-	DecodeRequest(raw json.RawMessage) (any, error)
+	DecodeRequest(raw jsontext.Value) (any, error)
 	// DecodeExpectedResponse converts the raw JSON of the response to the type expected by the comparison.
-	DecodeExpectedResponse(raw json.RawMessage) (any, error)
+	DecodeExpectedResponse(raw jsontext.Value) (any, error)
 	// Invoke invokes a handler with a prepared request.
 	Invoke(ctx context.Context, client C, request any) (any, error)
-	// NormalizeResponse brings the response into a stable form for comparison.
+	// NormalizeResponse brings a response into a JSON-compatible form for comparison.
+	// Preserve fields consumed by templates, placing derived data in separate fields.
 	NormalizeResponse(response any) (any, error)
 }
 
@@ -33,12 +34,6 @@ type HandlerRegistry[C any] interface {
 	Resolve(name string) (Handler[C], error)
 	// Supported returns a list of supported handler names.
 	Supported() []string
-}
-
-// HarnessFactory creates an isolated client/environment for each case.
-type HarnessFactory[C any] interface {
-	// New creates a new client for case execution.
-	New(t *testing.T) C
 }
 
 // SuiteLifecycle manages the life cycle of a suite environment.
@@ -55,16 +50,16 @@ type SuiteCaseHarnessFactory[SC any, C any] interface {
 	NewCaseHarness(t *testing.T, suiteContext SC) C
 }
 
-// StatusCodec parses the status code and provides a success code.
-type StatusCodec[S comparable] interface {
-	// Parse converts the string code into a status type.
-	Parse(raw string) (S, error)
-	// Success returns the success code.
-	Success() S
+// StatusCodec validates fixture statuses and identifies the canonical success status.
+type StatusCodec interface {
+	// Parse converts a fixture code to its canonical value.
+	Parse(raw string) (string, error)
+	// Success returns the canonical success status.
+	Success() string
 }
 
-// ErrorInspector extracts the status and message from the transport error.
-type ErrorInspector[S comparable] interface {
-	// FromError returns the status, message, and flag whether the status was retrieved successfully.
-	FromError(err error) (code S, message string, ok bool)
+// ErrorInspector extracts the status and message from an invocation error.
+type ErrorInspector interface {
+	// FromError returns the status, message, and whether the error is recognized.
+	FromError(err error) (code string, message string, ok bool)
 }

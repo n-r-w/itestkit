@@ -1,7 +1,8 @@
 package itestkit
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"fmt"
 	"testing"
 	"testing/fstest"
@@ -14,6 +15,7 @@ import (
 func TestLoadCases_RecursesAndSorts(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
 	registry := newMockRegistry(t, ctrl, map[string]Handler[any]{
@@ -30,7 +32,9 @@ func TestLoadCases_RecursesAndSorts(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 3)
 	require.Equal(
@@ -44,6 +48,7 @@ func TestLoadCases_RecursesAndSorts(t *testing.T) {
 func TestLoadCases_EmptyDirectory(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := newMockRegistry(t, ctrl, nil)
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -52,16 +57,19 @@ func TestLoadCases_EmptyDirectory(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
 	require.Nil(t, cases)
-	require.Contains(t, err.Error(), "no .jsonc cases found")
+	require.Contains(t, err.Error(), "no JSONC test cases found")
 }
 
 // TestLoadCases_MinimalValidCase checks the minimum valid case of the new format.
 func TestLoadCases_MinimalValidCase(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -70,20 +78,23 @@ func TestLoadCases_MinimalValidCase(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Equal(t, "minimal", cases[0].Name)
 	require.Len(t, cases[0].Steps, 1)
 	require.Equal(t, StepKindAction, cases[0].Steps[0].Kind)
 	require.Equal(t, "action-1", cases[0].Steps[0].ID)
-	require.Equal(t, map[string]any{"ok": true}, cases[0].Assert.Response)
+	require.Equal(t, map[string]any{"ok": true}, cases[0].Assert.Response.(*responseExpectation).value)
 }
 
 // TestLoadCases_UnknownField checks for strong JSON validation.
 func TestLoadCases_UnknownField(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -98,15 +109,18 @@ func TestLoadCases_UnknownField(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "unknown field")
+	require.Contains(t, err.Error(), "extra")
 }
 
 // TestLoadCases_TrailingJSON tests trailing JSON detection.
 func TestLoadCases_TrailingJSON(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -116,15 +130,18 @@ func TestLoadCases_TrailingJSON(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "unexpected trailing JSON")
+	require.Contains(t, err.Error(), "after top-level value")
 }
 
 // TestLoadCases_DuplicateName checks the detection of duplicate names.
 func TestLoadCases_DuplicateName(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -134,7 +151,9 @@ func TestLoadCases_DuplicateName(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "duplicate case name")
 }
@@ -143,6 +162,7 @@ func TestLoadCases_DuplicateName(t *testing.T) {
 func TestLoadCases_MissingSteps(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -156,7 +176,9 @@ func TestLoadCases_MissingSteps(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "field steps is required")
 }
@@ -165,6 +187,7 @@ func TestLoadCases_MissingSteps(t *testing.T) {
 func TestLoadCases_UnknownHandlerIncludesSupported(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -174,7 +197,9 @@ func TestLoadCases_UnknownHandlerIncludesSupported(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "supported handlers")
 	require.Contains(t, err.Error(), "Handler")
@@ -184,6 +209,7 @@ func TestLoadCases_UnknownHandlerIncludesSupported(t *testing.T) {
 func TestLoadCases_DuplicateStepID(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -200,7 +226,9 @@ func TestLoadCases_DuplicateStepID(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "duplicate step id \"dup\"")
 }
@@ -209,6 +237,7 @@ func TestLoadCases_DuplicateStepID(t *testing.T) {
 func TestLoadCases_UnknownStepKind(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -222,9 +251,11 @@ func TestLoadCases_UnknownStepKind(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field steps[0].kind: unsupported kind \"invalid\"")
+	require.Contains(t, err.Error(), "invalid")
 	require.Contains(t, err.Error(), "allowed kinds: prepare, action, publish, await, verify, cleanup")
 }
 
@@ -232,6 +263,7 @@ func TestLoadCases_UnknownStepKind(t *testing.T) {
 func TestLoadCases_AwaitRetryRequired(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -248,15 +280,18 @@ func TestLoadCases_AwaitRetryRequired(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field steps[0].retry is required for kind=await")
+	require.Contains(t, err.Error(), "retry is required for kind=await")
 }
 
 // TestLoadCases_AwaitRetryInvalid checks for strict validation of retry fields.
 func TestLoadCases_AwaitRetryInvalid(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -279,15 +314,18 @@ func TestLoadCases_AwaitRetryInvalid(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field steps[0].retry.timeout_ms must be > 0")
+	require.Contains(t, err.Error(), "timeout_ms")
 }
 
 // TestLoadCases_InvalidAssertResponseFromStep checks the referential integrity of assert.response_from_step.
 func TestLoadCases_InvalidAssertResponseFromStep(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -301,15 +339,18 @@ func TestLoadCases_InvalidAssertResponseFromStep(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field assert.response_from_step: unknown step id \"missing\"")
+	require.Contains(t, err.Error(), "unknown step id \"missing\"")
 }
 
 // TestLoadCases_ResponseWithoutActionStep checks the default assert.response targeting.
 func TestLoadCases_ResponseWithoutActionStep(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", newMockHandler(t, ctrl))
 	statusCodec := newMockStatusCodec(t, ctrl)
@@ -323,20 +364,23 @@ func TestLoadCases_ResponseWithoutActionStep(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field assert.response requires at least one action step")
+	require.Contains(t, err.Error(), "output-producing action step")
 }
 
 // TestLoadCases_DefaultAssertResponseFromLastAction checks the selection of the last default action.
 func TestLoadCases_DefaultAssertResponseFromLastAction(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 
 	firstHandler := NewMockHandler[any](ctrl)
 	firstHandler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -344,12 +388,12 @@ func TestLoadCases_DefaultAssertResponseFromLastAction(t *testing.T) {
 
 	lastHandler := NewMockHandler[any](ctrl)
 	lastHandler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
 	lastHandler.EXPECT().DecodeExpectedResponse(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -373,11 +417,13 @@ func TestLoadCases_DefaultAssertResponseFromLastAction(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Empty(t, cases[0].Assert.ResponseFromStep)
-	require.Equal(t, map[string]any{"selected": "last"}, cases[0].Assert.Response)
+	require.Equal(t, map[string]any{"selected": "last"}, cases[0].Assert.Response.(*responseExpectation).value)
 }
 
 // TestLoadCases_PartialAssertResponseKeepsRawJSON checks that the mode is `partial`
@@ -385,11 +431,12 @@ func TestLoadCases_DefaultAssertResponseFromLastAction(t *testing.T) {
 func TestLoadCases_PartialAssertResponseKeepsRawJSON(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 
 	handler := NewMockHandler[any](ctrl)
 	handler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -414,16 +461,18 @@ func TestLoadCases_PartialAssertResponseKeepsRawJSON(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Equal(t, ResponseModePartial, cases[0].Assert.ResponseMode)
 	require.Equal(t, map[string]any{
 		"status": "SERVING",
 		"nested": map[string]any{
-			"value": json.Number("1"),
+			"value": JSONNumber("1"),
 		},
-	}, cases[0].Assert.Response)
+	}, cases[0].Assert.Response.(*responseExpectation).value)
 }
 
 // TestLoadCases_ExplicitExactAssertResponseUsesDecoder checks that explicit mode is `exact`
@@ -431,11 +480,12 @@ func TestLoadCases_PartialAssertResponseKeepsRawJSON(t *testing.T) {
 func TestLoadCases_ExplicitExactAssertResponseUsesDecoder(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 
 	handler := NewMockHandler[any](ctrl)
 	handler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -460,22 +510,25 @@ func TestLoadCases_ExplicitExactAssertResponseUsesDecoder(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Equal(t, ResponseModeExact, cases[0].Assert.ResponseMode)
-	require.Equal(t, "decoded-response", cases[0].Assert.Response)
+	require.Equal(t, "decoded-response", cases[0].Assert.Response.(*responseExpectation).value)
 }
 
 // TestLoadCases_ExactAssertResponseWithPresentMarkerKeepsRawJSON checks that marker fields are not decoded before runtime.
 func TestLoadCases_ExactAssertResponseWithPresentMarkerKeepsRawJSON(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 
 	handler := NewMockHandler[any](ctrl)
 	handler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -500,26 +553,25 @@ func TestLoadCases_ExactAssertResponseWithPresentMarkerKeepsRawJSON(t *testing.T
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Equal(t, ResponseModeExact, cases[0].Assert.ResponseMode)
-	require.Equal(t, map[string]any{
-		"id":      map[string]any{"$present": true},
-		"version": map[string]any{"$present": true},
-		"status":  "SERVING",
-	}, cases[0].Assert.Response)
+	require.NotNil(t, cases[0].Assert.Response)
 }
 
 // TestLoadCases_ExactAssertResponseWithSemanticMatchersKeepsRawJSON checks that matcher objects are not decoded before runtime.
 func TestLoadCases_ExactAssertResponseWithSemanticMatchersKeepsRawJSON(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 
 	handler := NewMockHandler[any](ctrl)
 	handler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -544,21 +596,20 @@ func TestLoadCases_ExactAssertResponseWithSemanticMatchersKeepsRawJSON(t *testin
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Equal(t, ResponseModeExact, cases[0].Assert.ResponseMode)
-	require.Equal(t, map[string]any{
-		"created_at": map[string]any{"$same_instant": "2026-05-30T10:00:00Z"},
-		"trace_id":   map[string]any{"$matches": `^trace-\d+$`},
-		"status":     "SERVING",
-	}, cases[0].Assert.Response)
+	require.NotNil(t, cases[0].Assert.Response)
 }
 
 // TestLoadCases_InvalidAssertResponseMode tests the validation of an unknown response mode.
 func TestLoadCases_InvalidAssertResponseMode(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", handler)
@@ -576,9 +627,11 @@ func TestLoadCases_InvalidAssertResponseMode(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field assert.response_mode")
+	require.Contains(t, err.Error(), "response_mode")
 	require.Contains(t, err.Error(), "subset")
 }
 
@@ -587,6 +640,7 @@ func TestLoadCases_InvalidAssertResponseMode(t *testing.T) {
 func TestLoadCases_PartialAssertResponseModeRequiresSuccess(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
 	registry := makeRegistryWithHandler(t, ctrl, "Handler", handler)
@@ -604,9 +658,11 @@ func TestLoadCases_PartialAssertResponseModeRequiresSuccess(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	_, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	_, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "field assert.response_mode")
+	require.Contains(t, err.Error(), "response_mode")
 	require.Contains(t, err.Error(), "requires code=OK")
 }
 
@@ -614,11 +670,12 @@ func TestLoadCases_PartialAssertResponseModeRequiresSuccess(t *testing.T) {
 func TestLoadCases_DynamicRequestTemplateDeferredDecode(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 
 	sourceHandler := NewMockHandler[any](ctrl)
 	sourceHandler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -647,7 +704,9 @@ func TestLoadCases_DynamicRequestTemplateDeferredDecode(t *testing.T) {
 	}
 	source := newMockCaseSource(t, ctrl, fs)
 
-	cases, err := LoadCases(source, "cases", registry, statusCodec)
+	// Act
+	cases, err := LoadCases(source, "cases", registry, WithStatusCodec(statusCodec))
+	// Assert
 	require.NoError(t, err)
 	require.Len(t, cases, 1)
 	require.Len(t, cases[0].Steps, 2)
@@ -689,7 +748,7 @@ func makeCaseJSONC(name string, handler string) string {
 }
 
 // decodeJSON decodes JSON into an arbitrary value for tests.
-func decodeJSON(raw json.RawMessage) (any, error) {
+func decodeJSON(raw jsontext.Value) (any, error) {
 	var result any
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, err

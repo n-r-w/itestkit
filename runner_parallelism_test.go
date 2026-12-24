@@ -90,24 +90,23 @@ func TestExecuteCases_SharedLimiterFailFastStopsAdmission(t *testing.T) {
 	option := WithParallelismLimiter(limiter)
 	config := applyRunCasesOptions([]RunCasesOption{option})
 	ctrl := gomock.NewController(t)
-	factory := NewMockHarnessFactory[any](ctrl)
+	factory := newMockHarnessFactory(ctrl)
 	var harnesses atomic.Int32
-	factory.EXPECT().New(gomock.Any()).AnyTimes().DoAndReturn(func(*testing.T) any {
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).AnyTimes().DoAndReturn(func(*testing.T, struct{}) any {
 		harnesses.Add(1)
 		return nil
 	})
 	firstErr := errors.New("action failed")
 	failing := newMockHandler(t, ctrl)
 	failing.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().Return(nil, firstErr)
-	cases := []Case[any, testStatus]{newRunnerPolicyTestCase("failing"), newRunnerPolicyTestCase("queued")}
+	cases := []Case[any]{newRunnerPolicyTestCase("failing"), newRunnerPolicyTestCase("queued")}
 	cases[0].Steps[0].Handler = failing
-	inspector := NewMockErrorInspector[testStatus](ctrl)
-	codec := newMockStatusCodec(t, ctrl)
+	inspector := NewMockErrorInspector(ctrl)
 
 	for attempt := range 200 {
 		// Act.
 		harnesses.Store(0)
-		err := executeCases(t, cases, factory, inspector, codec, config)
+		err := executeCases(t, cases, factory, inspector, config)
 
 		// Assert.
 		require.ErrorIs(t, err, firstErr)
@@ -124,9 +123,9 @@ func TestExecuteCases_SharedLimiterFailFastCancelsActiveCase(t *testing.T) {
 
 	// Arrange.
 	ctrl := gomock.NewController(t)
-	factory := NewMockHarnessFactory[any](ctrl)
+	factory := newMockHarnessFactory(ctrl)
 	var harnesses atomic.Int32
-	factory.EXPECT().New(gomock.Any()).AnyTimes().DoAndReturn(func(*testing.T) any {
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).AnyTimes().DoAndReturn(func(*testing.T, struct{}) any {
 		harnesses.Add(1)
 		return nil
 	})
@@ -167,15 +166,15 @@ func TestExecuteCases_SharedLimiterFailFastCancelsActiveCase(t *testing.T) {
 			}
 		},
 	)
-	cases := []Case[any, testStatus]{
+	cases := []Case[any]{
 		newRunnerPolicyTestCase("failing"), newRunnerPolicyTestCase("waiting"), newRunnerPolicyTestCase("queued"),
 	}
 	cases[0].Steps[0].Handler = failing
 	cases[1].Steps[0].Handler = waiting
 	config := applyRunCasesOptions([]RunCasesOption{option})
 	continueConfig := applyRunCasesOptions([]RunCasesOption{option, WithContinueOnFailure()})
-	continueFactory := NewMockHarnessFactory[any](ctrl)
-	continueFactory.EXPECT().New(gomock.Any()).Return(nil)
+	continueFactory := newMockHarnessFactory(ctrl)
+	continueFactory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Return(nil)
 	continuing := newMockHandler(t, ctrl)
 	continuing.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _, _ any) (any, error) {
@@ -186,8 +185,7 @@ func TestExecuteCases_SharedLimiterFailFastCancelsActiveCase(t *testing.T) {
 	continueCase := newRunnerPolicyTestCase("unrelated")
 	continueCase.Steps[0].Handler = continuing
 	continueCase.Assert = newRunnerAssert(testStatusOK, "", "ok", "")
-	inspector := NewMockErrorInspector[testStatus](ctrl)
-	codec := newMockStatusCodec(t, ctrl)
+	inspector := NewMockErrorInspector(ctrl)
 
 	// Act.
 	var continueErr error
@@ -201,9 +199,9 @@ func TestExecuteCases_SharedLimiterFailFastCancelsActiveCase(t *testing.T) {
 			t.Error("the fail-fast sibling did not start")
 			return
 		}
-		continueErr = executeCases(t, []Case[any, testStatus]{continueCase}, continueFactory, inspector, codec, continueConfig)
+		continueErr = executeCases(t, []Case[any]{continueCase}, continueFactory, inspector, continueConfig)
 	})
-	err := executeCases(t, cases, factory, inspector, codec, config)
+	err := executeCases(t, cases, factory, inspector, config)
 	unrelated.Wait()
 
 	// Assert.
@@ -237,12 +235,12 @@ func runParallelismTestGroup(t *testing.T, count int, run func(), options ...Run
 	)
 	handler.EXPECT().NormalizeResponse("ok").AnyTimes().Return("ok", nil)
 
-	cases := make([]Case[any, testStatus], 0, count)
+	cases := make([]Case[any], 0, count)
 	for i := range count {
 		testCase := newRunnerPolicyTestCase("case-" + strconv.Itoa(i+1))
 		testCase.Steps[0].Handler = handler
 		testCase.Assert = newRunnerAssert(testStatusOK, "", "ok", "")
 		cases = append(cases, testCase)
 	}
-	RunCases(t, cases, lifecycle, factory, NewMockErrorInspector[testStatus](ctrl), newMockStatusCodec(t, ctrl), options...)
+	RunCases(t, cases, lifecycle, factory, options...)
 }

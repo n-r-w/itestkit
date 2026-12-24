@@ -1,28 +1,15 @@
 package itestkit
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
-	"io"
 )
 
-// DecodeStrictJSON decodes JSON without unknown fields and trailing data.
-//
-// This aligns the behavior of custom handlers with the underlying `itestkit` guarantees
-// and removes duplication of the same strict decode code between packages.
-func DecodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(target); err != nil {
+// DecodeStrictJSON decodes a single JSON value and rejects unknown object members.
+func DecodeStrictJSON(raw jsontext.Value, target any) error {
+	if err := json.Unmarshal(raw, target, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("decode json: %w", err)
 	}
-
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
-	}
-
 	return nil
 }

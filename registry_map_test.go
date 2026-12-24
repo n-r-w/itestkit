@@ -7,6 +7,34 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+// TestComposeRegistries checks sorted names, dynamic resolution and duplicate rejection.
+func TestComposeRegistries(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	ctrl := gomock.NewController(t)
+	handler := NewMockHandler[string](ctrl)
+	left := NewMockHandlerRegistry[string](ctrl)
+	left.EXPECT().Supported().Return([]string{"b"})
+	left.EXPECT().Resolve("dynamic").Return(handler, nil)
+	left.EXPECT().Resolve("a").AnyTimes().Return(NewMockHandler[string](ctrl), nil)
+	right := NewMapRegistry(map[string]Handler[string]{"a": handler})
+
+	// Act
+	composed, err := ComposeRegistries[string](left, right)
+	_, duplicate := ComposeRegistries[string](right, right)
+
+	// Assert
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "b"}, composed.Supported())
+	advertised, err := composed.Resolve("a")
+	require.NoError(t, err)
+	require.Same(t, handler, advertised)
+	dynamic, err := composed.Resolve("dynamic")
+	require.NoError(t, err)
+	require.Same(t, handler, dynamic)
+	require.ErrorContains(t, duplicate, `"a"`)
+}
+
 // TestNewMapRegistry_Resolve checks the successful resolution of the handler by name.
 func TestNewMapRegistry_Resolve(t *testing.T) {
 	t.Parallel()
