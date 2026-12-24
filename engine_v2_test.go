@@ -453,21 +453,29 @@ func TestV2ExactNullIntent(t *testing.T) {
 // TestV2InjectedMatcherLiteral rejects a mismatch which a promoted $present would accept.
 func TestV2InjectedMatcherLiteral(t *testing.T) {
 	t.Parallel()
-	// Arrange
-	registry := NewMapRegistry(map[string]Handler[any]{"echo": JSONHandler(
-		func(_ context.Context, _ any, req jsontext.Value) (jsontext.Value, error) { return req, nil },
-	)})
-	fixture := v2Fixture(`{"name":"literal","steps":[
-		{"id":"seed","kind":"prepare","handler":"echo","request":{"$present":true}},
-		{"id":"actual","kind":"action","handler":"echo","request":{"x":false},"expect_mode":"partial",
-		 "expect":{"x":"{{steps.seed.response}}"}}
-	]}`)
+	const expected = `{"x":"{{steps.seed.response}}"}`
+	for _, tc := range []struct{ name, tail string }{
+		{name: "partial step", tail: `,"expect_mode":"partial","expect":` + expected + `}]}`},
+		{name: "exact step", tail: `,"expect_mode":"exact","expect":` + expected + `}]}`},
+		{name: "exact final", tail: `}],"assert":{"code":"OK","response_mode":"exact","response":` + expected + `}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			registry := NewMapRegistry(map[string]Handler[any]{"echo": JSONHandler(
+				func(_ context.Context, _ any, req jsontext.Value) (jsontext.Value, error) { return req, nil },
+			)})
+			fixture := v2Fixture(`{"name":"literal","steps":[
+				{"id":"seed","kind":"prepare","handler":"echo","request":{"$present":true}},
+				{"id":"actual","kind":"action","handler":"echo","request":{"x":false}` + tc.tail)
 
-	// Act
-	err := runV2Fixture(t, fixture, registry, AlwaysOKStatus(), AlwaysOKStatus(), defaultRunCasesConfig())
+			// Act
+			err := runV2Fixture(t, fixture, registry, AlwaysOKStatus(), AlwaysOKStatus(), defaultRunCasesConfig())
 
-	// Assert
-	require.ErrorContains(t, err, "$.x")
+			// Assert
+			require.ErrorContains(t, err, "mismatch")
+		})
+	}
 }
 
 // TestV2AwaitExpectationDiagnostics verifies readiness retries and keeps the last

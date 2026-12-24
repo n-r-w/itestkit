@@ -13,6 +13,7 @@
             "kind": "publish",
             "handler": "PublishMessage",
             "request": {
+                // Every record needs a logical destination, including in a batch.
                 "topic": "orders",
                 "payload": {
                     "order_id": "order-100",

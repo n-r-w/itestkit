@@ -53,7 +53,14 @@
       "id": "verify-http",
       "kind": "verify",
       "handler": "VerifyHTTPCalls",
-      "request": {}
+      "request": {},
+      // Valid UTF-8 is captured as text; $json checks that text as JSON.
+      "expect_mode": "partial",
+      "expect": {
+        "observed_requests": [
+          { "body": { "$json": { "order_id": "order-1", "amount": 100 } } }
+        ]
+      }
     }
   ],
   "assert": {

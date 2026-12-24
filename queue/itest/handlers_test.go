@@ -189,8 +189,59 @@ func TestInboundRegistry_Publish(t *testing.T) {
 	requireQueueJSON(t, `{"id":9007199254740993,"rate":1.0}`, payload)
 	require.Equal(t, "second", harness.published[1].Topic)
 	require.Equal(t, "plain text", *harness.published[1].RawPayload)
+	require.Nil(t, harness.published[1].Payload)
 	require.Equal(t, "third", harness.published[2].Topic)
 	require.Equal(t, "null", string(harness.published[2].Payload))
+}
+
+// TestInboundRegistry_RejectsMalformedRequests checks that invalid fixtures never reach the publisher.
+func TestInboundRegistry_RejectsMalformedRequests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, handler, raw string }{
+		{name: "missing records", handler: itest.PublishBatchHandlerName, raw: `{}`},
+		{name: "null records", handler: itest.PublishBatchHandlerName, raw: `{"records":null}`},
+		{name: "null batch", handler: itest.PublishBatchHandlerName, raw: `null`},
+		{name: "non-array records", handler: itest.PublishBatchHandlerName, raw: `{"records":{}}`},
+		{name: "missing single topic", handler: itest.PublishMessageHandlerName, raw: `{"payload":null}`},
+		{name: "empty single topic", handler: itest.PublishMessageHandlerName, raw: `{"topic":""}`},
+		{name: "null single record", handler: itest.PublishMessageHandlerName, raw: `null`},
+		{name: "missing second topic", handler: itest.PublishBatchHandlerName, raw: `{"records":[{"topic":"first"},{"payload":1}]}`},
+		{name: "null second record", handler: itest.PublishBatchHandlerName, raw: `{"records":[{"topic":"first"},null]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange: no harness calls are allowed, not even for a valid first record.
+			harness := itest.NewMockInboundHarness(gomock.NewController(t))
+			registry := itest.NewInboundRegistry[*itest.MockInboundHarness]()
+			handler, err := registry.Resolve(tc.handler)
+			require.NoError(t, err)
+
+			// Act
+			request, decodeErr := handler.DecodeRequest(jsontext.Value(tc.raw))
+			if decodeErr == nil {
+				_, _ = handler.Invoke(t.Context(), harness, request)
+			}
+
+			// Assert
+			require.Error(t, decodeErr)
+		})
+	}
+}
+
+// TestInboundRegistry_EmptyBatch accepts an explicit empty array and preserves the empty result envelope.
+func TestInboundRegistry_EmptyBatch(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	harness := itest.NewMockInboundHarness(gomock.NewController(t))
+	registry := itest.NewInboundRegistry[*itest.MockInboundHarness]()
+	harness.EXPECT().PublishBatch(t.Context(), []itest.PublishRequest{}).Return(nil, nil)
+
+	// Act
+	result, err := invokeQueueFixture(t, registry, harness, itest.PublishBatchHandlerName, `{"records":[]}`)
+
+	// Assert
+	require.NoError(t, err)
+	requireQueueJSON(t, `{"records":[]}`, result)
 }
 
 // TestInboundRegistry_OptionalPositions checks that real zero positions are not omitted.

@@ -13,7 +13,7 @@
       "id": "find",
       "kind": "verify",
       "handler": "QuerySQL",
-      "request": { "sql": "SELECT id, amount FROM orders WHERE id = ?", "args": [42] },
+      "request": { "sql": "SELECT id, amount FROM orders WHERE id = ?", "args": [42], "format": "rows" },
       "expect": { "rows": [{ "id": 42, "amount": 350 }] }
     }
   ]

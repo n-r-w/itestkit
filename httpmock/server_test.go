@@ -629,6 +629,96 @@ func TestNewRegistry_DefaultTarget(t *testing.T) {
 	require.Error(t, unexpectedTarget)
 }
 
+// TestNewRegistry_InvalidEnvelopes rejects malformed fixture requests without replacing an active plan.
+func TestNewRegistry_InvalidEnvelopes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, handler, raw string }{
+		{name: "missing calls", handler: PlanHTTPCallsHandlerName, raw: `{}`},
+		{name: "null calls", handler: PlanHTTPCallsHandlerName, raw: `{"calls":null}`},
+		{name: "null plan", handler: PlanHTTPCallsHandlerName, raw: `null`},
+		{name: "null plan target", handler: PlanHTTPCallsHandlerName, raw: `{"target":null,"calls":[]}`},
+		{name: "numeric plan target", handler: PlanHTTPCallsHandlerName, raw: `{"target":1,"calls":[]}`},
+		{name: "null await target", handler: AwaitHTTPCallsHandlerName, raw: `{"target":null}`},
+		{name: "null verify target", handler: VerifyHTTPCallsHandlerName, raw: `{"target":null}`},
+		{name: "object verify target", handler: VerifyHTTPCallsHandlerName, raw: `{"target":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			harness := testHarness{server: NewHandler()}
+			registry, err := NewRegistry[testHarness]()
+			require.NoError(t, err)
+			const plan = `{"target":"","calls":[{"method":"GET","path":"/kept","expected_count":1,"response":{"status":200}}]}`
+			require.NoError(t, invokeFixture(t, registry, harness, PlanHTTPCallsHandlerName, plan))
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/kept", http.NoBody)
+			response := httptest.NewRecorder()
+			harness.server.ServeHTTP(response, request)
+			require.Equal(t, http.StatusOK, response.Code)
+			handler, err := registry.Resolve(tc.handler)
+			require.NoError(t, err)
+
+			// Act
+			_, decodeErr := handler.DecodeRequest(rawJSON(t, tc.raw))
+			verifyErr := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{}`)
+			result, stateErr := harness.server.Verify(t.Context())
+
+			// Assert
+			require.Error(t, decodeErr)
+			require.NoError(t, verifyErr)
+			require.NoError(t, stateErr)
+			require.Equal(t, 1, result.MatchedCount)
+			require.Len(t, result.ObservedRequests, 1)
+			require.Equal(t, "/kept", result.ObservedRequests[0].Path)
+		})
+	}
+}
+
+// TestVerifyHTTPCalls_BinaryCapture verifies lossless forwarding and JSON-safe capture of binary and text bodies.
+func TestVerifyHTTPCalls_BinaryCapture(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	server := NewPassThroughHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = io.Copy(writer, request.Body)
+	}))
+	harness := testHarness{server: server}
+	registry, err := NewRegistry[testHarness]()
+	require.NoError(t, err)
+	const plan = `{"calls":[
+		{"method":"POST","path":"/binary","expected_count":1,"response":{"status":200}},
+		{"method":"POST","path":"/text","expected_count":1,"raw_body":"café","response":{"status":200}}
+	]}`
+	require.NoError(t, invokeFixture(t, registry, harness, PlanHTTPCallsHandlerName, plan))
+	verify, err := registry.Resolve(VerifyHTTPCallsHandlerName)
+	require.NoError(t, err)
+	request, err := verify.DecodeRequest(rawJSON(t, `{}`))
+	require.NoError(t, err)
+
+	binary, text := []byte{0xff}, []byte("café")
+	binaryRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/binary", bytes.NewReader(binary))
+	textRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/text", bytes.NewReader(text))
+	binaryResponse, textResponse := httptest.NewRecorder(), httptest.NewRecorder()
+
+	// Act
+	server.ServeHTTP(binaryResponse, binaryRequest)
+	server.ServeHTTP(textResponse, textRequest)
+	result, invokeErr := verify.Invoke(t.Context(), harness, request)
+	projected, normalizeErr := verify.NormalizeResponse(result)
+
+	// Assert
+	require.Equal(t, http.StatusOK, binaryResponse.Code)
+	require.Equal(t, binary, binaryResponse.Body.Bytes())
+	require.Equal(t, http.StatusOK, textResponse.Code)
+	require.Equal(t, text, textResponse.Body.Bytes())
+	require.NoError(t, invokeErr)
+	require.NoError(t, normalizeErr)
+	want, err := verify.DecodeExpectedResponse(rawJSON(t, `{"matched_count":2,"observed_requests":[
+		{"method":"POST","path":"/binary","body_base64":"/w=="},
+		{"method":"POST","path":"/text","body":"café"}
+	]}`))
+	require.NoError(t, err)
+	require.NoError(t, itestkit.MatchExpectedJSON(want, projected, itestkit.MatchModeExact))
+}
+
 // invokeFixture resolves and executes a fixture step through the preset registry.
 func invokeFixture[C any](t *testing.T, registry itestkit.HandlerRegistry[C], h C, name, raw string) error {
 	t.Helper()

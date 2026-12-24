@@ -5,14 +5,54 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/n-r-w/itestkit/v2"
 )
 
-// statement describes SQL text and its positional parameters.
+// statement contains validated SQL and driver-ready parameters.
 type statement struct {
+	// SQL is the original, non-blank statement text.
+	SQL string
+	// Args holds positional database/sql parameter values.
+	Args []any
+}
+
+// statementFields is the flat fixture shape shared by execution and query requests.
+type statementFields struct {
 	// SQL is the statement to execute.
 	SQL string `json:"sql"`
 	// Args holds positional JSON values without rounding numeric tokens.
 	Args []jsontext.Value `json:"args"`
+}
+
+// prepare validates fixture input before a database can be acquired.
+func (f statementFields) prepare() (statement, error) {
+	if strings.TrimSpace(f.SQL) == "" {
+		return statement{}, errors.New("sql must be a non-blank string")
+	}
+	args, err := convertArgs(f.Args)
+	if err != nil {
+		return statement{}, err
+	}
+	return statement{SQL: f.SQL, Args: args}, nil
+}
+
+// execRequest is the decoded request for a statement that does not return rows.
+type execRequest statement
+
+// UnmarshalJSON validates and prepares the fixture's statement during request decoding.
+func (r *execRequest) UnmarshalJSON(raw []byte) error {
+	var fields statementFields
+	if err := itestkit.DecodeStrictJSON(raw, &fields); err != nil {
+		return err
+	}
+	stmt, err := fields.prepare()
+	if err != nil {
+		return err
+	}
+	*r = execRequest(stmt)
+	return nil
 }
 
 // execResponse reports optional driver execution metadata.
@@ -22,18 +62,14 @@ type execResponse struct {
 }
 
 // execSQL executes a single statement without returning rows.
-func execSQL[C any](ctx context.Context, harness C, req statement) (_ execResponse, err error) {
-	args, err := convertArgs(req.Args)
-	if err != nil {
-		return execResponse{}, err
-	}
+func execSQL[C any](ctx context.Context, harness C, req execRequest) (_ execResponse, err error) {
 	db, release, err := acquireDB(ctx, harness)
 	if err != nil {
 		return execResponse{}, err
 	}
 	defer func() { err = errors.Join(err, releaseDB(release)) }()
 
-	result, err := db.ExecContext(ctx, req.SQL, args...)
+	result, err := db.ExecContext(ctx, req.SQL, req.Args...)
 	if err != nil {
 		return execResponse{}, fmt.Errorf("execute SQL: %w", err)
 	}

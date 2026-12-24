@@ -116,14 +116,23 @@ func normalizeCell(cell any) (any, error) {
 		return string(cell), nil
 	case int64:
 		return itestkit.JSONNumber(strconv.FormatInt(cell, 10)), nil
+	case uint64:
+		return itestkit.JSONNumber(strconv.FormatUint(cell, 10)), nil
+	case float32:
+		return normalizeFloat(float64(cell), jsontext.Float32(cell))
 	case float64:
-		if math.IsNaN(cell) || math.IsInf(cell, 0) {
-			return nil, errors.New("non-finite SQL number has no JSON representation")
-		}
-		return itestkit.JSONNumber(jsontext.Float(cell).String()), nil
+		return normalizeFloat(cell, jsontext.Float(cell))
 	case time.Time:
 		return cell.Format(time.RFC3339Nano), nil
 	default:
 		return nil, fmt.Errorf("unsupported SQL value type %T", cell)
 	}
+}
+
+// normalizeFloat rejects non-finite values and preserves the token's original float width.
+func normalizeFloat(value float64, token jsontext.Token) (itestkit.JSONNumber, error) {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "", errors.New("non-finite SQL number has no JSON representation")
+	}
+	return itestkit.JSONNumber(token.String()), nil
 }

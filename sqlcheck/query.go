@@ -3,8 +3,11 @@ package sqlcheck
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+
+	"github.com/n-r-w/itestkit/v2"
 )
 
 const (
@@ -14,30 +17,51 @@ const (
 	columnFormat = "column"
 )
 
-// queryRequest describes a query, its positional parameters, and its output shape.
+// queryRequest holds a validated statement and its result shape.
 type queryRequest struct {
-	// statement contains the SQL text and args at the top level of the request.
+	// statement contains the SQL text and its driver-ready parameters.
 	statement
-	// Format selects rows or a single column; the default is rows.
-	Format string `json:"format"`
+	// Format selects rows or a single column.
+	Format string
+}
+
+// UnmarshalJSON validates the fixture's output shape and prepares its statement.
+func (r *queryRequest) UnmarshalJSON(raw []byte) error {
+	var fields struct {
+		// statementFields contains the flat statement and arguments.
+		statementFields `json:",inline"`
+		// Format distinguishes an omitted format from an explicit value.
+		Format jsontext.Value `json:"format"`
+	}
+	if err := itestkit.DecodeStrictJSON(raw, &fields); err != nil {
+		return err
+	}
+	format := rowsFormat
+	if len(fields.Format) != 0 {
+		if err := itestkit.DecodeStrictJSON(fields.Format, &format); err != nil {
+			return fmt.Errorf("SQL query format: %w", err)
+		}
+		if format != rowsFormat && format != columnFormat {
+			return fmt.Errorf("unsupported SQL query format %q; use rows or column", format)
+		}
+	}
+	stmt, err := fields.prepare()
+	if err != nil {
+		return err
+	}
+	*r = queryRequest{statement: stmt, Format: format}
+	return nil
 }
 
 // querySQL returns the requested projection of a result set.
 func querySQL[C any](ctx context.Context, harness C, req queryRequest) (_ map[string]any, err error) {
-	if req.Format != "" && req.Format != rowsFormat && req.Format != columnFormat {
-		return nil, fmt.Errorf("unsupported SQL query format %q; use rows or column", req.Format)
-	}
-	args, err := convertArgs(req.Args)
-	if err != nil {
-		return nil, err
-	}
 	db, release, err := acquireDB(ctx, harness)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, releaseDB(release)) }()
 
-	rows, err := db.QueryContext(ctx, req.SQL, args...)
+	rows, err := db.QueryContext(ctx, req.SQL, req.Args...)
 	if err != nil {
 		return nil, fmt.Errorf("query SQL: %w", err)
 	}

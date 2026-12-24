@@ -56,10 +56,21 @@ func resolveServer(harness any, target string) (*Server, error) {
 	return server, nil
 }
 
+// fixtureTarget names a server; an omitted or empty value selects the default.
+type fixtureTarget string
+
+// UnmarshalJSON accepts only a JSON string when the target is present.
+func (target *fixtureTarget) UnmarshalJSON(raw []byte) error {
+	if jsontext.Value(raw).Kind() != '"' {
+		return errors.New("target must be a string")
+	}
+	return itestkit.DecodeStrictJSON(raw, (*string)(target))
+}
+
 // checkRequest selects a server for an await or verify step.
 type checkRequest struct {
 	// Target names a server; an empty value selects the default.
-	Target string `json:"target,omitempty"`
+	Target fixtureTarget `json:"target,omitempty"`
 }
 
 // decodeCheckRequest preserves default dispatch when no check parameters are provided.
@@ -79,7 +90,7 @@ func checkServer(harness, request any) (*Server, error) {
 	if !ok {
 		return nil, fmt.Errorf("httpmock check received invalid request type: %T", request)
 	}
-	return resolveServer(harness, envelope.Target)
+	return resolveServer(harness, string(envelope.Target))
 }
 
 // planRequest attaches dispatch information without changing the server's plan type.
@@ -87,7 +98,7 @@ type planRequest struct {
 	// Plan is the flat HTTP call expectation in the request envelope.
 	Plan `json:",inline"`
 	// Target names a server; an empty value selects the default.
-	Target string `json:"target,omitempty"`
+	Target fixtureTarget `json:"target,omitempty"`
 }
 
 // responseJSON projects fixture and actual responses to the core comparison tree.
@@ -115,6 +126,9 @@ func (PlanHTTPCallsHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
 		return nil, err
 	}
+	if request.Calls == nil {
+		return nil, errors.New("calls must be an array; use [] to plan zero calls")
+	}
 	plan, err := normalizePlan(request.Plan)
 	if err != nil {
 		return nil, err
@@ -129,7 +143,7 @@ func (PlanHTTPCallsHandler[C]) Invoke(ctx context.Context, client C, request any
 	if !ok {
 		return nil, fmt.Errorf("PlanHTTPCalls received invalid request type: %T", request)
 	}
-	server, err := resolveServer(client, envelope.Target)
+	server, err := resolveServer(client, string(envelope.Target))
 	if err != nil {
 		return nil, err
 	}

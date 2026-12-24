@@ -1,6 +1,10 @@
 package httpmock
 
-import "encoding/json/jsontext"
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"unicode/utf8"
+)
 
 // QueryMode controls query parameter matching.
 type QueryMode string
@@ -74,11 +78,32 @@ type Response struct {
 
 // ObservedRequest describes a request recorded by the mock server.
 type ObservedRequest struct {
-	Method  string              `json:"method"`
-	Path    string              `json:"path"`
-	Query   map[string][]string `json:"query,omitempty"`
+	// Method is the HTTP request method.
+	Method string `json:"method"`
+	// Path is the request URL path.
+	Path string `json:"path"`
+	// Query contains the decoded URL query parameters.
+	Query map[string][]string `json:"query,omitempty"`
+	// Headers contains the recorded HTTP headers.
 	Headers map[string][]string `json:"headers,omitempty"`
-	Body    string              `json:"body,omitempty"`
+	// Body retains the original byte sequence, which may not be valid UTF-8.
+	Body string `json:"body,omitempty"`
+}
+
+// MarshalJSONTo projects non-UTF-8 body bytes as base64 without changing the capture.
+func (r ObservedRequest) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type observedFields ObservedRequest
+	if utf8.ValidString(r.Body) {
+		return json.MarshalEncode(enc, observedFields(r))
+	}
+	body := []byte(r.Body)
+	r.Body = ""
+	return json.MarshalEncode(enc, struct {
+		// observedFields contains the request metadata without the binary body.
+		observedFields `json:",inline"`
+		// BodyBase64 carries the original bytes using the JSON byte-slice encoding.
+		BodyBase64 []byte `json:"body_base64"`
+	}{observedFields: observedFields(r), BodyBase64: body})
 }
 
 // CheckResult describes observed request matching state.

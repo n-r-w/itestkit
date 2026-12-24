@@ -2,10 +2,8 @@ package sqlcheck_test
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"encoding/json/jsontext"
-	"errors"
 	"math"
 	"reflect"
 	"strings"
@@ -91,10 +89,13 @@ func TestExecSQL(t *testing.T) {
 	}
 }
 
-// TestInvalidRequests rejects invalid inputs before acquiring the database.
+// TestInvalidRequests rejects fixture errors during decoding, before invocation.
 func TestInvalidRequests(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, handler, raw, diagnostic string }{
+		{name: "missing SQL", handler: "ExecSQL", raw: `{}`, diagnostic: "sql"},
+		{name: "null SQL", handler: "QuerySQL", raw: `{"sql":null}`, diagnostic: "sql"},
+		{name: "blank SQL", handler: "ExecSQL", raw: `{"sql":" \t"}`, diagnostic: "sql"},
 		{name: "object arg", handler: "ExecSQL", raw: `{"sql":"x","args":[{}]}`, diagnostic: "args[0]"},
 		{name: "array arg", handler: "QuerySQL", raw: `{"sql":"x","args":[[]]}`, diagnostic: "args[0]"},
 		{name: "integer overflow", handler: "ExecSQL", raw: `{"sql":"x","args":[9223372036854775808]}`, diagnostic: "args[0]"},
@@ -104,22 +105,23 @@ func TestInvalidRequests(t *testing.T) {
 		{name: "not positional", handler: "ExecSQL", raw: `{"sql":"x","args":"no"}`, diagnostic: "args"},
 		{name: "unknown request field", handler: "QuerySQL", raw: `{"sql":"x","other":1}`, diagnostic: "other"},
 		{name: "unknown format", handler: "QuerySQL", raw: `{"sql":"x","format":"matrix"}`, diagnostic: "matrix"},
+		{name: "empty format", handler: "QuerySQL", raw: `{"sql":"x","format":""}`, diagnostic: "format"},
+		{name: "null format", handler: "QuerySQL", raw: `{"sql":"x","format":null}`, diagnostic: "format"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange
-			acquired := false
-			h := releaseHarness{acquire: func(context.Context) (*sql.DB, func() error, error) {
-				acquired = true
-				return nil, nil, errors.New("unexpected acquisition")
-			}}
+			h, err := sqlcheck.NewRegistry[sqlcheck.StaticDB]().Resolve(tc.handler)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			// Act
-			_, _, err := runHandler(t, tc.handler, h, tc.raw)
+			_, err = h.DecodeRequest(jsontext.Value(tc.raw))
 
 			// Assert
-			if err == nil || acquired || !strings.Contains(err.Error(), tc.diagnostic) {
-				t.Fatalf("expected diagnostic for %q before acquisition, acquired=%t, err=%v", tc.diagnostic, acquired, err)
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("expected decode diagnostic for %q, err=%v", tc.diagnostic, err)
 			}
 		})
 	}
@@ -138,6 +140,10 @@ func TestQuerySQL(t *testing.T) {
 		{name: "default rows", format: "", columns: []string{"nil", "time", "bytes", "decimal", "id", "float", "flag"},
 			data: [][]driver.Value{{nil, stamp, []byte("café"), "1.2300", int64(9007199254740993), 1.25, false}},
 			want: `{"rows":[{"nil":null,"time":"2026-01-02T03:04:05.123456789+02:00","bytes":"café","decimal":"1.2300","id":9007199254740993,"float":1.25,"flag":false}]}`, wantDiagnostic: ""},
+		{name: "unsigned and single precision", format: "", columns: []string{"id", "rate"},
+			data: [][]driver.Value{{uint64(9007199254740993), float32(0.1)}},
+			want: `{"rows":[{"id":9007199254740993,"rate":0.1}]}`, wantDiagnostic: ""},
+		{name: "float32 infinity", format: "", columns: []string{"x"}, data: [][]driver.Value{{float32(math.Inf(1))}}, want: "", wantDiagnostic: "non-finite"},
 		{name: "empty rows", format: `,"format":"rows"`, columns: []string{"x"}, data: nil, want: `{"rows":[]}`, wantDiagnostic: ""},
 		{name: "column order", format: `,"format":"column"`, columns: []string{"x"}, data: [][]driver.Value{{int64(2)}, {nil}, {int64(1)}}, want: `{"values":[2,null,1]}`, wantDiagnostic: ""},
 		{name: "empty column", format: `,"format":"column"`, columns: []string{"x"}, data: nil, want: `{"values":[]}`, wantDiagnostic: ""},

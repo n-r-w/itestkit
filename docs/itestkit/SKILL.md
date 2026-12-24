@@ -86,7 +86,7 @@ itestkit.RunCases(t, cases, itestkit.NoopLifecycle(), caseFactory)
 </minimal_example>
 
 <component_guides>
-Read `assets/components.md` when wiring a preset or external dependency. It covers external calls, inbound HTTP/SSE, outbound HTTP mocks, SQL, broker-neutral queues, Kafka, gRPC, and calendar macros.
+Read `assets/components.md` for required preset fixture fields and normalized response shapes when wiring external calls, inbound HTTP/SSE, outbound HTTP mocks, SQL, broker-neutral queues, Kafka, gRPC, or calendar macros.
 </component_guides>
 
 <examples>
