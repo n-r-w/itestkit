@@ -131,6 +131,7 @@ func (target transport) execute(req *http.Request) (*http.Response, error) {
 		target.handler.ServeHTTP(recorder, req)
 		return recorder.Result(), nil
 	}
+	//nolint:gosec // Test HTTP client intentionally sends requests to the harness-configured HTTPBaseURL.
 	response, err := target.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("execute live HTTP request: %w", err)

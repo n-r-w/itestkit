@@ -82,11 +82,12 @@ func TestSSEAcrossActions(t *testing.T) {
 		<-r.Context().Done()
 	}, nil)
 	h.client = &http.Client{Transport: nil, CheckRedirect: nil, Jar: nil, Timeout: time.Nanosecond}
-	registry := NewRegistry[*liveHarness](nil)
+	registry, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
 	ctx, finish := context.WithTimeout(t.Context(), time.Second)
 	defer finish()
 	// Act
-	_, err := sseFixture(ctx, registry, h, OpenSSEHandlerName, openFixture)
+	_, err = sseFixture(ctx, registry, h, OpenSSEHandlerName, openFixture)
 	require.NoError(t, err)
 	finish()
 	close(emit)
@@ -124,8 +125,9 @@ func TestSSEEndOfStream(t *testing.T) {
 			t.Parallel()
 			// Arrange
 			h := streamServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.wire) }, nil)
-			reg := NewRegistry[*liveHarness](nil)
-			_, err := sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+			reg, err := NewRegistry[*liveHarness](nil)
+			require.NoError(t, err)
+			_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 			require.NoError(t, err)
 			// Act
 			got, err := sseFixture(t.Context(), reg, h, ReadSSEHandlerName, fmt.Sprintf(`{"name":"feed","count":%d%s}`, tc.count, tc.options))
@@ -166,8 +168,9 @@ func TestSSETimeoutAndReopen(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}, nil)
-	reg := NewRegistry[*liveHarness](nil)
-	_, err := sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+	reg, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
+	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 	require.NoError(t, err)
 	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 	require.Error(t, err)
@@ -213,8 +216,9 @@ func TestWaitForHTTPState(t *testing.T) {
 			close(firstObservation)
 		}
 	})
-	reg := NewRegistry[*liveHarness](nil)
-	_, err := sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+	reg, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
+	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -259,7 +263,8 @@ func TestSSEHandshakeTimeout(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	h := &liveHarness{base: server.URL, client: nil, jar: nil, streams: NewSSEStreams(t), secret: nil}
-	reg := NewRegistry[*liveHarness](nil)
+	reg, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -273,6 +278,6 @@ func TestSSEHandshakeTimeout(t *testing.T) {
 	// Assert
 	require.ErrorIs(t, <-result, context.Canceled)
 	awaitSignal(t, disconnected)
-	_, err := sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 	require.NoError(t, err)
 }

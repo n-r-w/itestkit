@@ -20,8 +20,9 @@ const (
 	WaitForHTTPStateHandlerName = "WaitForHTTPState"
 )
 
-// NewRegistry includes the HTTP and SSE presets and optional custom handlers.
-func NewRegistry[C any](custom map[string]itestkit.Handler[C], options ...Option) itestkit.MapRegistry[C] {
+// NewRegistry includes the HTTP and SSE presets and optional custom handlers,
+// rejecting custom handler names that collide with the presets.
+func NewRegistry[C any](custom map[string]itestkit.Handler[C], options ...Option) (itestkit.MapRegistry[C], error) {
 	c := newConfig(options)
 	handlers := map[string]itestkit.Handler[C]{
 		CallHTTPHandlerName:         CallHandler[C]{config: c},
@@ -30,8 +31,16 @@ func NewRegistry[C any](custom map[string]itestkit.Handler[C], options ...Option
 		CloseSSEHandlerName:         bindHTTPPreset[C](c.closeSSE),
 		WaitForHTTPStateHandlerName: waitForHTTPStateHandler[C]{Handler: bindHTTPPreset[C](c.waitForHTTPState)},
 	}
+	preset := itestkit.NewMapRegistry(handlers)
+	if len(custom) == 0 {
+		return preset, nil
+	}
+	// Use the core collision check before merging the static entries.
+	if _, err := itestkit.ComposeRegistries[C](preset, itestkit.NewMapRegistry(custom)); err != nil {
+		return itestkit.MapRegistry[C]{}, err
+	}
 	maps.Copy(handlers, custom)
-	return itestkit.NewMapRegistry(handlers)
+	return itestkit.NewMapRegistry(handlers), nil
 }
 
 // bindHTTPPreset keeps fixture decoding and response normalization with the core JSON adapter.

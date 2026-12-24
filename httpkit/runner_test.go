@@ -45,7 +45,8 @@ func TestSSEActionsThroughCore(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ready":true}`)
 	}))
 	t.Cleanup(server.Close)
-	registry := NewRegistry[*liveHarness](nil)
+	registry, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
 	cases, err := itestkit.LoadCases(runnerFixtures, "testdata/action", registry)
 	require.NoError(t, err)
 	// Act and assert: the core checks the full fixture response.
@@ -56,7 +57,8 @@ func TestSSEActionsThroughCore(t *testing.T) {
 func TestSSEAwaitRejectedOnLoad(t *testing.T) {
 	t.Parallel()
 	// Arrange
-	registry := NewRegistry[*liveHarness](nil)
+	registry, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
 	for dir, name := range map[string]string{"await-open": OpenSSEHandlerName, "await-wait": WaitForHTTPStateHandlerName} {
 		// Act
 		_, err := itestkit.LoadCases(runnerFixtures, "testdata/"+dir, registry)
@@ -72,7 +74,9 @@ func TestSSEAwaitRejectedInRunner(t *testing.T) {
 	const childKey = "ITESTKIT_HTTPKIT_AWAIT_CHILD"
 	if name := os.Getenv(childKey); name != "" {
 		// Arrange: omit a usable request and transport so validation must precede invocation.
-		handler, err := NewRegistry[*liveHarness](nil).Resolve(name)
+		registry, err := NewRegistry[*liveHarness](nil)
+		require.NoError(t, err)
+		handler, err := registry.Resolve(name)
 		require.NoError(t, err)
 		step := itestkit.Step[*liveHarness]{ID: "poll", Kind: itestkit.StepKindAwait, HandlerName: name, Handler: handler, Request: nil,
 			Retry: &itestkit.AwaitRetry{TimeoutMS: 100, IntervalMS: 1, MaxAttempts: 1}}
@@ -97,4 +101,25 @@ func TestSSEAwaitRejectedInRunner(t *testing.T) {
 		require.Contains(t, string(result), name+" does not support await")
 		require.NotContains(t, string(result), "retry exhausted")
 	}
+}
+
+// TestNewRegistry_RejectsDuplicateHandlerName ensures custom handlers cannot overwrite presets.
+func TestNewRegistry_RejectsDuplicateHandlerName(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	custom := map[string]itestkit.Handler[*liveHarness]{
+		CallHTTPHandlerName: CallHandler[*liveHarness]{},
+	}
+
+	// Act
+	_, duplicateErr := NewRegistry[*liveHarness](custom)
+	distinctReg, distinctErr := NewRegistry[*liveHarness](map[string]itestkit.Handler[*liveHarness]{
+		"CustomStep": CallHandler[*liveHarness]{},
+	})
+
+	// Assert
+	require.ErrorContains(t, duplicateErr, CallHTTPHandlerName)
+	require.NoError(t, distinctErr)
+	_, err := distinctReg.Resolve("CustomStep")
+	require.NoError(t, err)
 }

@@ -32,9 +32,10 @@ func TestSSEDeadlineAtFrameCompletion(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}, nil)
-	reg := NewRegistry[*liveHarness](nil)
+	reg, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
 	// Use the case context for the handshake; only the read races its deadline.
-	_, err := sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 	require.NoError(t, err)
 	ctx, expire := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer expire()
@@ -59,8 +60,9 @@ func TestWaitDeadlineDuringHTTP(t *testing.T) {
 	stateClosed := make(chan struct{})
 	h := streamServer(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 		func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done(); close(stateClosed) })
-	reg := NewRegistry[*liveHarness](nil)
-	_, err := sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+	reg, err := NewRegistry[*liveHarness](nil)
+	require.NoError(t, err)
+	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
 	require.NoError(t, err)
 	// Act
 	_, err = sseFixture(t.Context(), reg, h, WaitForHTTPStateHandlerName, `{"stream":"feed","timeout_ms":100,
