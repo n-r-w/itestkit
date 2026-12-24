@@ -1,7 +1,7 @@
 package probe
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -199,6 +199,48 @@ func TestEvaluateVerify_PayloadSubsetNestedSemantics(t *testing.T) {
 	require.Equal(t, 1, result.MatchedCount)
 }
 
+// TestEvaluateVerify_PayloadNumbers checks lexical number equality for exact and subset expectations.
+func TestEvaluateVerify_PayloadNumbers(t *testing.T) {
+	t.Parallel()
+
+	for _, subset := range []bool{false, true} {
+		name := "exact"
+		if subset {
+			name = "subset"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// Arrange.
+			want := jsontext.Value(`{"id":9007199254740993,"rate":1}`)
+			expectation := OutboundExpectation{
+				Topic: "orders", ExpectedCount: 1, Key: nil, Headers: nil, HeadersMode: "", Ordering: "",
+				Payload: nil, PayloadSubset: nil,
+			}
+			if subset {
+				expectation.PayloadSubset = want
+			} else {
+				expectation.Payload = want
+			}
+
+			// Act.
+			match, matchErr := EvaluateVerify(expectation, []Message{newMessage(t, "orders", "", nil, string(want), 0)})
+			_, roundedErr := EvaluateVerify(expectation, []Message{
+				newMessage(t, "orders", "", nil, `{"id":9007199254740992,"rate":1}`, 0),
+			})
+			_, decimalErr := EvaluateVerify(expectation, []Message{
+				newMessage(t, "orders", "", nil, `{"id":9007199254740993,"rate":1.0}`, 0),
+			})
+
+			// Assert.
+			require.NoError(t, matchErr)
+			assert.Equal(t, 1, match.MatchedCount)
+			require.Error(t, roundedErr)
+			require.Error(t, decimalErr)
+		})
+	}
+}
+
 // TestEvaluateAwait_ZeroExpectedCountWindowSemantics checks the expected_count=0 await semantics.
 func TestEvaluateAwait_ZeroExpectedCountWindowSemantics(t *testing.T) {
 	t.Parallel()
@@ -254,11 +296,11 @@ func TestEvaluateAwait_PositiveExpectedCount(t *testing.T) {
 	require.Equal(t, 2, result.MatchedCount)
 }
 
-// rawJSON prepares json.RawMessage for test expectations.
-func rawJSON(t *testing.T, value string) json.RawMessage {
+// rawJSON prepares jsontext.Value for test expectations.
+func rawJSON(t *testing.T, value string) jsontext.Value {
 	t.Helper()
 
-	return json.RawMessage(value)
+	return jsontext.Value(value)
 }
 
 // newMessage creates an observable message for matcher tests.

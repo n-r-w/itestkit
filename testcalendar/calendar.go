@@ -71,7 +71,10 @@ func FixedNow() time.Time {
 	)
 }
 
-// WrapSource wraps the case source and substitutes calendar macros when reading JSONC.
+// WrapSource preprocesses .jsonc fixtures with hujson before the itestkit loader.
+// It substitutes macros in string values and removes comments and trailing commas.
+// Without the wrapper, the loader strips comments but neither substitutes macros
+// nor accepts trailing commas. Other files pass through unchanged.
 func (calendar Calendar) WrapSource(source itestkit.CaseSource) itestkit.CaseSource {
 	return resolvingSource{
 		source:   source,
@@ -123,7 +126,7 @@ type macroToken struct {
 	location *time.Location
 }
 
-// transformJSONC substitutes calendar macros into JSONC string values ​​only.
+// transformJSONC substitutes calendar macros in JSONC string values only.
 func (calendar Calendar) transformJSONC(content []byte) ([]byte, error) {
 	ast, err := hujson.Parse(content)
 	if err != nil {

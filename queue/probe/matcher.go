@@ -2,16 +2,16 @@ package probe
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"reflect"
 	"strings"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/n-r-w/itestkit/v2"
 	"github.com/n-r-w/itestkit/v2/internal/jsonsubset"
 )
 
@@ -121,12 +121,12 @@ func validateExpectationPayloads(expectation OutboundExpectation) error {
 }
 
 // validateExpectationPayload checks the strict JSON payload for accurate comparison.
-func validateExpectationPayload(payload json.RawMessage, fieldName string) error {
+func validateExpectationPayload(payload jsontext.Value, fieldName string) error {
 	if !hasRawJSON(payload) {
 		return nil
 	}
 
-	if _, err := decodeStrictJSONAny(payload); err != nil {
+	if _, err := itestkit.DecodeExpectedJSON(payload); err != nil {
 		return fmt.Errorf("field %s: %w", fieldName, err)
 	}
 
@@ -134,12 +134,12 @@ func validateExpectationPayload(payload json.RawMessage, fieldName string) error
 }
 
 // validateExpectationPayloadSubset checks that the subset payload is a JSON object.
-func validateExpectationPayloadSubset(payloadSubset json.RawMessage) error {
+func validateExpectationPayloadSubset(payloadSubset jsontext.Value) error {
 	if !hasRawJSON(payloadSubset) {
 		return nil
 	}
 
-	subsetRaw, err := decodeStrictJSONAny(payloadSubset)
+	subsetRaw, err := itestkit.DecodeExpectedJSON(payloadSubset)
 	if err != nil {
 		return fmt.Errorf("field payload_subset: %w", err)
 	}
@@ -374,12 +374,12 @@ func matchesHeaders(
 }
 
 // matchesPayloadExact compares payload by exact JSON equality.
-func matchesPayloadExact(actualRaw, expectedRaw json.RawMessage) (matched bool, mismatchReason string, err error) {
-	actual, err := decodeStrictJSONAny(actualRaw)
+func matchesPayloadExact(actualRaw, expectedRaw jsontext.Value) (matched bool, mismatchReason string, err error) {
+	actual, err := itestkit.DecodeExpectedJSON(actualRaw)
 	if err != nil {
 		return false, "", fmt.Errorf("decode actual payload: %w", err)
 	}
-	expected, err := decodeStrictJSONAny(expectedRaw)
+	expected, err := itestkit.DecodeExpectedJSON(expectedRaw)
 	if err != nil {
 		return false, "", fmt.Errorf("decode expected payload: %w", err)
 	}
@@ -397,8 +397,8 @@ func matchesPayloadExact(actualRaw, expectedRaw json.RawMessage) (matched bool, 
 }
 
 // matchesPayloadSubset checks that payload contains the expected subset of JSON fields.
-func matchesPayloadSubset(actualRaw, subsetRaw json.RawMessage) (matched bool, mismatchReason string, err error) {
-	actual, err := decodeStrictJSONAny(actualRaw)
+func matchesPayloadSubset(actualRaw, subsetRaw jsontext.Value) (matched bool, mismatchReason string, err error) {
+	actual, err := itestkit.DecodeExpectedJSON(actualRaw)
 	if err != nil {
 		return false, "", fmt.Errorf("decode actual payload: %w", err)
 	}
@@ -407,7 +407,7 @@ func matchesPayloadSubset(actualRaw, subsetRaw json.RawMessage) (matched bool, m
 		return false, "payload subset mismatch: actual payload is not object", nil
 	}
 
-	subset, err := decodeStrictJSONAny(subsetRaw)
+	subset, err := itestkit.DecodeExpectedJSON(subsetRaw)
 	if err != nil {
 		return false, "", fmt.Errorf("decode payload subset: %w", err)
 	}
@@ -424,32 +424,6 @@ func matchesPayloadSubset(actualRaw, subsetRaw json.RawMessage) (matched bool, m
 	return false, fmt.Sprintf("payload subset mismatch at %s: %s", mismatchPath, mismatchReason), nil
 }
 
-// decodeStrictJSONAny decodes JSON to any and rejects trailing data.
-func decodeStrictJSONAny(raw json.RawMessage) (any, error) {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, errors.New("json payload is empty")
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
-		return nil, fmt.Errorf("decode json: %w", err)
-	}
-
-	var trailing any
-	err := decoder.Decode(&trailing)
-	if err == nil {
-		return nil, errors.New("decode json: trailing data")
-	}
-	if !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("decode json: trailing data: %w", err)
-	}
-
-	return decoded, nil
-}
-
 // filterMessagesByTopic leaves only messages from the expected topic.
 func filterMessagesByTopic(observed []Message, topic string) []Message {
 	filtered := make([]Message, 0, len(observed))
@@ -463,7 +437,7 @@ func filterMessagesByTopic(observed []Message, topic string) []Message {
 }
 
 // hasRawJSON determines whether raw JSON contains a non-empty value.
-func hasRawJSON(raw json.RawMessage) bool {
+func hasRawJSON(raw jsontext.Value) bool {
 	return len(bytes.TrimSpace(raw)) > 0
 }
 
@@ -479,7 +453,7 @@ func cloneHeaders(headers map[string]string) map[string]string {
 }
 
 // cloneRawMessage copies the JSON payload.
-func cloneRawMessage(raw json.RawMessage) json.RawMessage {
+func cloneRawMessage(raw jsontext.Value) jsontext.Value {
 	if len(raw) == 0 {
 		return nil
 	}

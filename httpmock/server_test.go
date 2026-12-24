@@ -3,7 +3,8 @@ package httpmock
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -132,6 +133,51 @@ func TestServer_ReturnsPlannedResponse(t *testing.T) {
 	require.Len(t, result.ObservedRequests, 1)
 	assert.Equal(t, http.MethodPost, result.ObservedRequests[0].Method)
 	assert.Equal(t, "/charges", result.ObservedRequests[0].Path)
+}
+
+// TestServer_JSONBodyNumbers checks exact and subset bodies without numeric coercion.
+func TestServer_JSONBodyNumbers(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range []string{"body", "body_subset"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			for _, scenario := range []struct {
+				name   string
+				body   string
+				status int
+			}{
+				{name: "same lexemes", body: `{"id":9007199254740993,"rate":1}`, status: http.StatusNoContent},
+				{name: "adjacent integer", body: `{"id":9007199254740992,"rate":1}`, status: http.StatusInternalServerError},
+				{name: "different lexeme", body: `{"id":9007199254740993,"rate":1.0}`, status: http.StatusInternalServerError},
+				{name: "trailing garbage", body: `{"id":9007199254740993,"rate":1}x`, status: http.StatusInternalServerError},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					t.Parallel()
+
+					// Arrange.
+					plan := decodePlan(t, `{"calls":[{"method":"POST","path":"/orders","expected_count":1,`+
+						`"`+field+`":{"id":9007199254740993,"rate":1},"response":{"status":204}}]}`)
+					server := NewHandler()
+					require.NoError(t, server.Plan(t.Context(), plan))
+					recorder := httptest.NewRecorder()
+
+					// Act.
+					server.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders",
+						bytes.NewBufferString(scenario.body)))
+					_, err := server.Verify(t.Context())
+
+					// Assert.
+					assert.Equal(t, scenario.status, recorder.Code)
+					if scenario.status == http.StatusNoContent {
+						require.NoError(t, err)
+					} else {
+						require.Error(t, err)
+					}
+				})
+			}
+		})
+	}
 }
 
 // TestServer_VerifyReportsMismatch checks that request mismatches fail final verification.
@@ -488,10 +534,20 @@ func TestServer_RejectsOversizedRequestBody(t *testing.T) {
 func TestNewRegistry_IncludesPresetAndCustom(t *testing.T) {
 	t.Parallel()
 
-	registry := NewRegistry[testHarness](map[string]itestkit.Handler[testHarness]{
-		"CustomAction": stubHandler[testHarness]{},
-	})
+	// Arrange.
+	custom := map[string]itestkit.Handler[testHarness]{"CustomAction": stubHandler[testHarness]{}}
 
+	// Act.
+	registry, err := NewRegistry(custom)
+	_, presetCollision := NewRegistry(map[string]itestkit.Handler[testHarness]{
+		PlanHTTPCallsHandlerName: stubHandler[testHarness]{},
+	})
+	_, customCollision := NewRegistry(custom, custom)
+
+	// Assert.
+	require.NoError(t, err)
+	require.Error(t, presetCollision)
+	require.Error(t, customCollision)
 	assert.ElementsMatch(t, []string{
 		PlanHTTPCallsHandlerName,
 		AwaitHTTPCallsHandlerName,
@@ -500,6 +556,109 @@ func TestNewRegistry_IncludesPresetAndCustom(t *testing.T) {
 	}, registry.Supported())
 }
 
+// TestServer_RequiresPlan checks that a successful empty plan is distinct from a fresh server.
+func TestServer_RequiresPlan(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	server := NewHandler()
+
+	// Act.
+	_, awaitBeforePlan := server.Await(t.Context())
+	_, verifyBeforePlan := server.Verify(t.Context())
+	require.NoError(t, server.Plan(t.Context(), testPlan(OrderingAny)))
+	awaited, awaitErr := server.Await(t.Context())
+	verified, verifyErr := server.Verify(t.Context())
+
+	// Assert.
+	require.Error(t, awaitBeforePlan)
+	require.Error(t, verifyBeforePlan)
+	require.NoError(t, awaitErr)
+	require.NoError(t, verifyErr)
+	assert.Empty(t, awaited.ObservedRequests)
+	assert.Empty(t, verified.ObservedRequests)
+}
+
+// TestNewRegistry_Targets checks that named-only harnesses route all three steps independently.
+func TestNewRegistry_Targets(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	harness := namedHarness{servers: map[string]*Server{"A": NewHandler(), "B": NewHandler()}}
+	registry, err := NewRegistry[namedHarness]()
+	require.NoError(t, err)
+
+	// Act.
+	planErr := invokeFixture(t, registry, harness, PlanHTTPCallsHandlerName, `{"target":"A","calls":[]}`)
+	awaitA := invokeFixture(t, registry, harness, AwaitHTTPCallsHandlerName, `{"target":"A"}`)
+	verifyA := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{"target":"A"}`)
+	awaitB := invokeFixture(t, registry, harness, AwaitHTTPCallsHandlerName, `{"target":"B"}`)
+	verifyB := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{"target":"B"}`)
+	unknown := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{"target":"unknown"}`)
+	missingDefault := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{}`)
+
+	// Assert.
+	require.NoError(t, planErr)
+	require.NoError(t, awaitA)
+	require.NoError(t, verifyA)
+	require.ErrorContains(t, awaitB, "unplanned")
+	require.ErrorContains(t, verifyB, "unplanned")
+	require.ErrorIs(t, unknown, errUnknownHTTPMock)
+	require.Error(t, missingDefault)
+}
+
+// TestNewRegistry_DefaultTarget checks dispatch with a default-only harness.
+func TestNewRegistry_DefaultTarget(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	harness := testHarness{server: NewHandler()}
+	registry, err := NewRegistry[testHarness]()
+	require.NoError(t, err)
+
+	// Act.
+	planErr := invokeFixture(t, registry, harness, PlanHTTPCallsHandlerName, `{"calls":[]}`)
+	awaitErr := invokeFixture(t, registry, harness, AwaitHTTPCallsHandlerName, `{}`)
+	verifyErr := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{"target":""}`)
+	unexpectedTarget := invokeFixture(t, registry, harness, VerifyHTTPCallsHandlerName, `{"target":"A"}`)
+
+	// Assert.
+	require.NoError(t, planErr)
+	require.NoError(t, awaitErr)
+	require.NoError(t, verifyErr)
+	require.Error(t, unexpectedTarget)
+}
+
+// invokeFixture resolves and executes a fixture step through the preset registry.
+func invokeFixture[C any](t *testing.T, registry itestkit.HandlerRegistry[C], h C, name, raw string) error {
+	t.Helper()
+	handler, err := registry.Resolve(name)
+	require.NoError(t, err)
+	request, err := handler.DecodeRequest(rawJSON(t, raw))
+	if err != nil {
+		return err
+	}
+	_, err = handler.Invoke(t.Context(), h, request)
+	return err
+}
+
+// errUnknownHTTPMock is the harness lookup error that dispatch must preserve.
+var errUnknownHTTPMock = errors.New("unknown mock server")
+
+// namedHarness supplies mock servers without a default.
+type namedHarness struct {
+	servers map[string]*Server
+}
+
+// HTTPMockByName looks up a configured server.
+func (h namedHarness) HTTPMockByName(name string) (*Server, error) {
+	if server, ok := h.servers[name]; ok {
+		return server, nil
+	}
+	return nil, errUnknownHTTPMock
+}
+
+// testHarness supplies a default mock server.
 type testHarness struct {
 	server *Server
 }
@@ -514,12 +673,12 @@ type stubHandler[C any] struct{}
 var _ itestkit.Handler[testHarness] = stubHandler[testHarness]{}
 
 // DecodeRequest returns an empty request for the registry composition test.
-func (stubHandler[C]) DecodeRequest(_ json.RawMessage) (any, error) {
+func (stubHandler[C]) DecodeRequest(_ jsontext.Value) (any, error) {
 	return struct{}{}, nil
 }
 
 // DecodeExpectedResponse returns an empty response for the registry composition test.
-func (stubHandler[C]) DecodeExpectedResponse(_ json.RawMessage) (any, error) {
+func (stubHandler[C]) DecodeExpectedResponse(_ jsontext.Value) (any, error) {
 	return struct{}{}, nil
 }
 
@@ -534,12 +693,12 @@ func (stubHandler[C]) NormalizeResponse(response any) (any, error) {
 }
 
 // rawJSON returns a JSON raw message after checking that the fixture is valid JSON.
-func rawJSON(t *testing.T, value string) json.RawMessage {
+func rawJSON(t *testing.T, value string) jsontext.Value {
 	t.Helper()
 
-	var decoded any
-	require.NoError(t, json.Unmarshal([]byte(value), &decoded))
-	return json.RawMessage(value)
+	raw := jsontext.Value(value)
+	require.True(t, raw.IsValid())
+	return raw
 }
 
 // decodePlan decodes JSONC-like test JSON through the same strict path as PlanHTTPCalls.
@@ -549,9 +708,9 @@ func decodePlan(t *testing.T, value string) Plan {
 	handler := PlanHTTPCallsHandler[testHarness]{}
 	decoded, err := handler.DecodeRequest(rawJSON(t, value))
 	require.NoError(t, err)
-	plan, ok := decoded.(Plan)
+	envelope, ok := decoded.(planRequest)
 	require.True(t, ok)
-	return plan
+	return envelope.Plan
 }
 
 // stringPtr returns a pointer to value.

@@ -8,14 +8,29 @@ import (
 
 // NewRegistry returns a registry with preset HTTP mock handlers and custom handlers.
 //
-// The case harness type C must expose HTTPMock() *Server.
-func NewRegistry[C serverProvider](customHandlers map[string]itestkit.Handler[C]) itestkit.MapRegistry[C] {
+// Custom handler names must be distinct from each other and the preset names.
+func NewRegistry[C any](customHandlers ...map[string]itestkit.Handler[C]) (itestkit.MapRegistry[C], error) {
 	handlers := map[string]itestkit.Handler[C]{
 		PlanHTTPCallsHandlerName:   PlanHTTPCallsHandler[C]{},
 		AwaitHTTPCallsHandlerName:  AwaitHTTPCallsHandler[C]{},
 		VerifyHTTPCallsHandlerName: VerifyHTTPCallsHandler[C]{},
 	}
-	maps.Copy(handlers, customHandlers)
+	preset := itestkit.NewMapRegistry(handlers)
+	if len(customHandlers) == 0 {
+		return preset, nil
+	}
 
-	return itestkit.NewMapRegistry(handlers)
+	registries := make([]itestkit.HandlerRegistry[C], 0, len(customHandlers)+1)
+	registries = append(registries, preset)
+	for _, custom := range customHandlers {
+		registries = append(registries, itestkit.NewMapRegistry(custom))
+	}
+	// Use the core collision check before merging the static entries.
+	if _, err := itestkit.ComposeRegistries(registries...); err != nil {
+		return itestkit.MapRegistry[C]{}, err
+	}
+	for _, custom := range customHandlers {
+		maps.Copy(handlers, custom)
+	}
+	return itestkit.NewMapRegistry(handlers), nil
 }

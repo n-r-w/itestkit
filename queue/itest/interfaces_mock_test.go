@@ -17,6 +17,60 @@ import (
 	gomock "go.uber.org/mock/gomock"
 )
 
+// MockInboundHarness is a mock of InboundHarness interface.
+type MockInboundHarness struct {
+	ctrl     *gomock.Controller
+	recorder *MockInboundHarnessMockRecorder
+	isgomock struct{}
+}
+
+// MockInboundHarnessMockRecorder is the mock recorder for MockInboundHarness.
+type MockInboundHarnessMockRecorder struct {
+	mock *MockInboundHarness
+}
+
+// NewMockInboundHarness creates a new mock instance.
+func NewMockInboundHarness(ctrl *gomock.Controller) *MockInboundHarness {
+	mock := &MockInboundHarness{ctrl: ctrl}
+	mock.recorder = &MockInboundHarnessMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockInboundHarness) EXPECT() *MockInboundHarnessMockRecorder {
+	return m.recorder
+}
+
+// PublishBatch mocks base method.
+func (m *MockInboundHarness) PublishBatch(ctx context.Context, reqs []PublishRequest) ([]PublishResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublishBatch", ctx, reqs)
+	ret0, _ := ret[0].([]PublishResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PublishBatch indicates an expected call of PublishBatch.
+func (mr *MockInboundHarnessMockRecorder) PublishBatch(ctx, reqs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishBatch", reflect.TypeOf((*MockInboundHarness)(nil).PublishBatch), ctx, reqs)
+}
+
+// PublishMessage mocks base method.
+func (m *MockInboundHarness) PublishMessage(ctx context.Context, req PublishRequest) (PublishResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublishMessage", ctx, req)
+	ret0, _ := ret[0].(PublishResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PublishMessage indicates an expected call of PublishMessage.
+func (mr *MockInboundHarnessMockRecorder) PublishMessage(ctx, req any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishMessage", reflect.TypeOf((*MockInboundHarness)(nil).PublishMessage), ctx, req)
+}
+
 // MockOutboundHarness is a mock of OutboundHarness interface.
 type MockOutboundHarness struct {
 	ctrl     *gomock.Controller

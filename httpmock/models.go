@@ -1,6 +1,6 @@
 package httpmock
 
-import "encoding/json"
+import "encoding/json/jsontext"
 
 // QueryMode controls query parameter matching.
 type QueryMode string
@@ -51,9 +51,12 @@ type CallExpectation struct {
 	Headers        map[string][]string `json:"headers,omitempty"`
 	HeadersMode    HeadersMode         `json:"headers_mode,omitempty"`
 	HeadersPresent []string            `json:"headers_present,omitempty"`
-	Body           json.RawMessage     `json:"body,omitempty"`
-	BodySubset     json.RawMessage     `json:"body_subset,omitempty"`
-	RawBody        *string             `json:"raw_body,omitempty"`
+	// Body matches an exact JSON value, including explicit null.
+	Body jsontext.Value `json:"body,omitzero"`
+	// BodySubset matches a structural subset of a JSON object.
+	BodySubset jsontext.Value `json:"body_subset,omitzero"`
+	// RawBody matches the literal body, including an explicitly empty string.
+	RawBody        *string             `json:"raw_body,omitzero"`
 	FormBody       map[string][]string `json:"form_body,omitempty"`
 	FormBodySubset map[string][]string `json:"form_body_subset,omitempty"`
 	Response       Response            `json:"response"`
@@ -63,8 +66,10 @@ type CallExpectation struct {
 type Response struct {
 	Status  int                 `json:"status"`
 	Headers map[string][]string `json:"headers,omitempty"`
-	Body    json.RawMessage     `json:"body,omitempty"`
-	RawBody *string             `json:"raw_body,omitempty"`
+	// Body is the JSON document to return, including explicit null.
+	Body jsontext.Value `json:"body,omitzero"`
+	// RawBody is a literal response body instead of JSON.
+	RawBody *string `json:"raw_body,omitzero"`
 }
 
 // ObservedRequest describes a request recorded by the mock server.

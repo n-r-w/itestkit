@@ -1,7 +1,7 @@
 // Package probe contains a transport-agnostic contract and a matcher for checking outbound messages.
 package probe
 
-import "encoding/json"
+import "encoding/json/jsontext"
 
 // HeadersMode defines the message header comparison strategy.
 type HeadersMode string
@@ -25,23 +25,28 @@ const (
 
 // Message represents the broker's observable message in transport-agnostic form.
 type Message struct {
-	Topic   string            `json:"topic"`
-	Key     *string           `json:"key,omitempty"`
+	Topic string `json:"topic"`
+	// Key is nil when the message has no key.
+	Key     *string           `json:"key,omitzero"`
 	Headers map[string]string `json:"headers,omitempty"`
-	Payload json.RawMessage   `json:"payload,omitempty"`
-	Offset  int64             `json:"offset"`
+	// Payload stores the observed JSON without numeric conversion.
+	Payload jsontext.Value `json:"payload,omitzero"`
+	Offset  int64          `json:"offset"`
 }
 
 // OutboundExpectation describes the expectations contract for checking an outgoing publication.
 type OutboundExpectation struct {
-	Topic         string            `json:"topic"`
-	Key           *string           `json:"key,omitempty"`
+	Topic string `json:"topic"`
+	// Key restricts matching when set, including when set to an empty string.
+	Key           *string           `json:"key,omitzero"`
 	Headers       map[string]string `json:"headers,omitempty"`
 	HeadersMode   HeadersMode       `json:"headers_mode,omitempty"`
 	ExpectedCount int               `json:"expected_count"`
-	Payload       json.RawMessage   `json:"payload,omitempty"`
-	PayloadSubset json.RawMessage   `json:"payload_subset,omitempty"`
-	Ordering      Ordering          `json:"ordering,omitempty"`
+	// Payload matches an exact JSON value, including explicit null.
+	Payload jsontext.Value `json:"payload,omitzero"`
+	// PayloadSubset matches a structural subset of a JSON object.
+	PayloadSubset jsontext.Value `json:"payload_subset,omitzero"`
+	Ordering      Ordering       `json:"ordering,omitempty"`
 }
 
 // CheckResult contains the result of comparing the observed messages with the expectations contract.

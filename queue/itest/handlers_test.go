@@ -1,11 +1,13 @@
-package itest
+package itest_test
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"testing"
 
 	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/queue/itest"
 	"github.com/n-r-w/itestkit/v2/queue/probe"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -16,8 +18,8 @@ func TestPlanOutboundHandler_Invoke(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	handler := PlanOutboundHandler[*MockOutboundHarness]{}
-	harness := NewMockOutboundHarness(ctrl)
+	handler := itest.PlanOutboundHandler[*itest.MockOutboundHarness]{}
+	harness := itest.NewMockOutboundHarness(ctrl)
 	ctx := t.Context()
 
 	plannedExpectation := probe.OutboundExpectation{
@@ -37,7 +39,7 @@ func TestPlanOutboundHandler_Invoke(t *testing.T) {
 		},
 	)
 
-	requestRaw := json.RawMessage(`{
+	requestRaw := jsontext.Value(`{
 		"topic":"orders",
 		"expected_count":1,
 		"payload":{"order_id":"order-100"}
@@ -52,7 +54,7 @@ func TestPlanOutboundHandler_Invoke(t *testing.T) {
 	require.Equal(t, 1, plannedExpectation.ExpectedCount)
 	require.JSONEq(t, `{"order_id":"order-100"}`, string(plannedExpectation.Payload))
 
-	typedResponse, ok := response.(*PlanOutboundResponse)
+	typedResponse, ok := response.(*itest.PlanOutboundResponse)
 	require.True(t, ok)
 	require.True(t, typedResponse.Planned)
 	require.Equal(t, 1, typedResponse.ExpectedCount)
@@ -64,13 +66,13 @@ func TestAwaitOutboundHandler_Invoke(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	expectedResult := probe.CheckResult{MatchedCount: 2, ObservedMessages: nil, LastMismatchReason: ""}
-	harness := NewMockOutboundHarness(ctrl)
-	handler := AwaitOutboundHandler[*MockOutboundHarness]{}
+	harness := itest.NewMockOutboundHarness(ctrl)
+	handler := itest.AwaitOutboundHandler[*itest.MockOutboundHarness]{}
 	ctx := t.Context()
 
 	harness.EXPECT().AwaitOutbound(ctx).Times(1).Return(expectedResult, nil)
 
-	request, err := handler.DecodeRequest(json.RawMessage(`{}`))
+	request, err := handler.DecodeRequest(jsontext.Value(`{}`))
 	require.NoError(t, err)
 
 	response, err := handler.Invoke(ctx, harness, request)
@@ -78,24 +80,29 @@ func TestAwaitOutboundHandler_Invoke(t *testing.T) {
 	require.Equal(t, expectedResult, response)
 }
 
-// TestVerifyOutboundHandler_Invoke verifies the verify call via harness.
+// TestVerifyOutboundHandler_Invoke checks that outbound results reach assertions without rounding.
 func TestVerifyOutboundHandler_Invoke(t *testing.T) {
 	t.Parallel()
 
-	ctrl := gomock.NewController(t)
-	expectedResult := probe.CheckResult{MatchedCount: 1, ObservedMessages: nil, LastMismatchReason: ""}
-	harness := NewMockOutboundHarness(ctrl)
-	handler := VerifyOutboundHandler[*MockOutboundHarness]{}
-	ctx := t.Context()
+	// Arrange.
+	harness := itest.NewMockOutboundHarness(gomock.NewController(t))
+	result := probe.CheckResult{
+		MatchedCount: 1,
+		ObservedMessages: []probe.Message{{Topic: "orders", Offset: 9, Key: nil, Headers: nil,
+			Payload: jsontext.Value(`{"id":9007199254740993,"rate":1.0}`)}},
+		LastMismatchReason: "",
+	}
+	harness.EXPECT().VerifyOutbound(t.Context()).Times(1).Return(result, nil)
 
-	harness.EXPECT().VerifyOutbound(ctx).Times(1).Return(expectedResult, nil)
+	// Act.
+	normalized, err := invokeQueueFixture(t, itest.NewOutboundRegistry[*itest.MockOutboundHarness](), harness,
+		itest.VerifyOutboundHandlerName, `{}`)
 
-	request, err := handler.DecodeRequest(json.RawMessage(`{}`))
+	// Assert.
 	require.NoError(t, err)
-
-	response, err := handler.Invoke(ctx, harness, request)
-	require.NoError(t, err)
-	require.Equal(t, expectedResult, response)
+	want := `{"matched_count":1,"last_mismatch_reason":"","observed_messages":[
+		{"topic":"orders","offset":9,"payload":{"id":9007199254740993,"rate":1.0}}]}`
+	requireQueueJSON(t, want, normalized)
 }
 
 // TestCleanupBrokerHandler_Invoke checks the cleanup check call via harness.
@@ -103,19 +110,19 @@ func TestCleanupBrokerHandler_Invoke(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	harness := NewMockOutboundHarness(ctrl)
-	handler := CleanupBrokerHandler[*MockOutboundHarness]{}
+	harness := itest.NewMockOutboundHarness(ctrl)
+	handler := itest.CleanupBrokerHandler[*itest.MockOutboundHarness]{}
 	ctx := t.Context()
 
 	harness.EXPECT().CleanupBroker(ctx).Times(1).Return(nil)
 
-	request, err := handler.DecodeRequest(json.RawMessage(`{}`))
+	request, err := handler.DecodeRequest(jsontext.Value(`{}`))
 	require.NoError(t, err)
 
 	response, err := handler.Invoke(ctx, harness, request)
 	require.NoError(t, err)
 
-	typedResponse, ok := response.(*CleanupBrokerResponse)
+	typedResponse, ok := response.(*itest.CleanupBrokerResponse)
 	require.True(t, ok)
 	require.True(t, typedResponse.Cleaned)
 }
@@ -128,35 +135,180 @@ func TestNewRegistry_IncludesPresetAndCustom(t *testing.T) {
 	custom := customHandlerStub{}
 
 	// Act.
-	registry := NewRegistry(map[string]itestkit.Handler[*MockOutboundHarness]{
+	registry, err := itest.NewRegistry(map[string]itestkit.Handler[*itest.MockOutboundHarness]{
 		"CustomAction": custom,
+	})
+	_, collision := itest.NewRegistry(map[string]itestkit.Handler[*itest.MockOutboundHarness]{
+		itest.VerifyOutboundHandlerName: custom,
 	})
 
 	// Assert.
+	require.NoError(t, err)
+	require.Error(t, collision)
 	supported := registry.Supported()
-	require.Contains(t, supported, PlanOutboundHandlerName)
-	require.Contains(t, supported, AwaitOutboundHandlerName)
-	require.Contains(t, supported, VerifyOutboundHandlerName)
-	require.Contains(t, supported, CleanupBrokerHandlerName)
+	require.Contains(t, supported, itest.PlanOutboundHandlerName)
+	require.Contains(t, supported, itest.AwaitOutboundHandlerName)
+	require.Contains(t, supported, itest.VerifyOutboundHandlerName)
+	require.Contains(t, supported, itest.CleanupBrokerHandlerName)
 	require.Contains(t, supported, "CustomAction")
 	resolved, err := registry.Resolve("CustomAction")
 	require.NoError(t, err)
 	require.Equal(t, custom, resolved)
 }
 
+// TestInboundRegistry_Publish checks single and ordered batch publishing without broker positions.
+func TestInboundRegistry_Publish(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	harness := &memoryPublisher{MockOutboundHarness: itest.NewMockOutboundHarness(gomock.NewController(t)), published: nil}
+	registry, err := itestkit.ComposeRegistries(
+		itest.NewInboundRegistry[*memoryPublisher](), itest.NewOutboundRegistry[*memoryPublisher](),
+	)
+	require.NoError(t, err)
+	harness.EXPECT().VerifyOutbound(t.Context()).Times(1).Return(probe.CheckResult{}, nil)
+
+	// Act.
+	single, singleErr := invokeQueueFixture(t, registry, harness, itest.PublishMessageHandlerName,
+		`{"topic":"orders","key":"order","headers":{"source":"itest"},"payload":{"id":9007199254740993,"rate":1.0}}`)
+	batch, batchErr := invokeQueueFixture(t, registry, harness, itest.PublishBatchHandlerName,
+		`{"records":[{"topic":"second","raw_payload":"plain text"},{"topic":"third","payload":null}]}`)
+	_, outboundErr := invokeQueueFixture(t, registry, harness, itest.VerifyOutboundHandlerName, `{}`)
+
+	// Assert.
+	require.NoError(t, singleErr)
+	require.NoError(t, batchErr)
+	require.NoError(t, outboundErr)
+	requireQueueJSON(t, `{"topic":"orders"}`, single)
+	requireQueueJSON(t, `{"records":[{"topic":"second"},{"topic":"third"}]}`, batch)
+	require.Len(t, harness.published, 3)
+	require.Equal(t, "order", *harness.published[0].Key)
+	require.Equal(t, "itest", harness.published[0].Headers["source"])
+	payload, err := itestkit.DecodeExpectedJSON(harness.published[0].Payload)
+	require.NoError(t, err)
+	requireQueueJSON(t, `{"id":9007199254740993,"rate":1.0}`, payload)
+	require.Equal(t, "second", harness.published[1].Topic)
+	require.Equal(t, "plain text", *harness.published[1].RawPayload)
+	require.Equal(t, "third", harness.published[2].Topic)
+	require.Equal(t, "null", string(harness.published[2].Payload))
+}
+
+// TestInboundRegistry_OptionalPositions checks that real zero positions are not omitted.
+func TestInboundRegistry_OptionalPositions(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	harness := itest.NewMockInboundHarness(gomock.NewController(t))
+	registry := itest.NewInboundRegistry[*itest.MockInboundHarness]()
+	request := itest.PublishRequest{Topic: "orders", Key: nil, Headers: nil, Payload: nil, RawPayload: nil}
+	partition, offset := int32(0), int64(0)
+	harness.EXPECT().PublishMessage(t.Context(), request).Times(1).Return(itest.PublishResult{
+		Topic: "orders", Partition: &partition, Offset: &offset, Metadata: nil,
+	}, nil)
+
+	// Act.
+	result, err := invokeQueueFixture(t, registry, harness, itest.PublishMessageHandlerName, `{"topic":"orders"}`)
+
+	// Assert.
+	require.NoError(t, err)
+	requireQueueJSON(t, `{"topic":"orders","partition":0,"offset":0}`, result)
+}
+
+// TestInboundRegistry_PartialBatchError checks that a partial failure is propagated without replay.
+func TestInboundRegistry_PartialBatchError(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	harness := &memoryPublisher{}
+	registry := itest.NewInboundRegistry[*memoryPublisher]()
+
+	// Act.
+	result, err := invokeQueueFixture(t, registry, harness, itest.PublishBatchHandlerName,
+		`{"records":[{"topic":"first"},{"topic":"unavailable"},{"topic":"third"}]}`)
+
+	// Assert.
+	require.ErrorIs(t, err, errTopicUnavailable)
+	require.Nil(t, result)
+	require.Len(t, harness.published, 1)
+	require.Equal(t, "first", harness.published[0].Topic)
+}
+
+// memoryPublisher stores successful publications in order without broker positions.
+type memoryPublisher struct {
+	*itest.MockOutboundHarness
+	published []itest.PublishRequest
+}
+
+// Assert that both preset registries can use the same case harness.
+var (
+	_ itest.InboundHarness  = (*memoryPublisher)(nil)
+	_ itest.OutboundHarness = (*memoryPublisher)(nil)
+)
+
+// errTopicUnavailable simulates an unavailable topic in the in-memory publisher.
+var errTopicUnavailable = errors.New("topic unavailable")
+
+// PublishMessage appends one message if its destination is available.
+func (h *memoryPublisher) PublishMessage(_ context.Context, request itest.PublishRequest) (itest.PublishResult, error) {
+	if request.Topic == "unavailable" {
+		return itest.PublishResult{}, errTopicUnavailable
+	}
+	h.published = append(h.published, request)
+	return itest.PublishResult{Topic: request.Topic, Partition: nil, Offset: nil, Metadata: nil}, nil
+}
+
+// PublishBatch publishes sequentially and stops at the first unavailable destination.
+func (h *memoryPublisher) PublishBatch(ctx context.Context, requests []itest.PublishRequest) ([]itest.PublishResult, error) {
+	results := make([]itest.PublishResult, 0, len(requests))
+	for _, request := range requests {
+		result, err := h.PublishMessage(ctx, request)
+		if err != nil {
+			return results, err
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// invokeQueueFixture executes a preset through its public handler contract.
+func invokeQueueFixture[C any](
+	t *testing.T, registry itestkit.HandlerRegistry[C], harness C, name, raw string,
+) (any, error) {
+	t.Helper()
+	handler, err := registry.Resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	request, err := handler.DecodeRequest(jsontext.Value(raw))
+	require.NoError(t, err)
+	response, err := handler.Invoke(t.Context(), harness, request)
+	if err != nil {
+		return nil, err
+	}
+	return handler.NormalizeResponse(response)
+}
+
+// requireQueueJSON compares the result without losing numeric precision.
+func requireQueueJSON(t *testing.T, raw string, actual any) {
+	t.Helper()
+	want, err := itestkit.DecodeExpectedJSON(jsontext.Value(raw))
+	require.NoError(t, err)
+	require.NoError(t, itestkit.MatchExpectedJSON(want, actual, itestkit.MatchModeExact))
+}
+
 // customHandlerStub provides an identity handler for the registry test.
 type customHandlerStub struct{}
 
 // DecodeRequest passes the request through unchanged.
-func (customHandlerStub) DecodeRequest(raw json.RawMessage) (any, error) { return raw, nil }
+func (customHandlerStub) DecodeRequest(raw jsontext.Value) (any, error) { return raw, nil }
 
 // DecodeExpectedResponse passes the expected response through unchanged.
-func (customHandlerStub) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (customHandlerStub) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	return raw, nil
 }
 
 // Invoke echoes the decoded request.
-func (customHandlerStub) Invoke(_ context.Context, _ *MockOutboundHarness, request any) (any, error) {
+func (customHandlerStub) Invoke(_ context.Context, _ *itest.MockOutboundHarness, request any) (any, error) {
 	return request, nil
 }
 

@@ -2,7 +2,7 @@
 package httpmock
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"strings"
 )
@@ -106,11 +106,11 @@ func cloneValues(values map[string][]string) map[string][]string {
 }
 
 // cloneRawMessage returns a deep copy of raw JSON.
-func cloneRawMessage(raw json.RawMessage) json.RawMessage {
+func cloneRawMessage(raw jsontext.Value) jsontext.Value {
 	if raw == nil {
 		return nil
 	}
-	return append(json.RawMessage(nil), raw...)
+	return append(jsontext.Value(nil), raw...)
 }
 
 // cloneStrings returns a copy of string slice values.

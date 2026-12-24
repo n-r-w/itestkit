@@ -44,6 +44,8 @@ type Server struct {
 	httpServer *httptest.Server
 	// plan holds expected calls for the current case.
 	plan Plan
+	// planned distinguishes an installed zero-call plan from a fresh server.
+	planned bool
 	// observed holds requests recorded since the most recent Plan.
 	observed []ObservedRequest
 	// maxRequestBodyBytes bounds the body recorded for each request.
@@ -68,6 +70,7 @@ func NewHandler(opts ...Option) *Server {
 		mu:                  sync.Mutex{},
 		httpServer:          nil,
 		plan:                Plan{Calls: nil, Ordering: ""},
+		planned:             false,
 		observed:            nil,
 		maxRequestBodyBytes: cfg.maxRequestBodyBytes,
 		passThrough:         nil,
@@ -145,6 +148,7 @@ func (server *Server) Plan(ctx context.Context, plan Plan) error {
 	defer server.mu.Unlock()
 
 	server.plan = normalized
+	server.planned = true
 	server.observed = server.observed[:0]
 
 	return nil
@@ -152,12 +156,7 @@ func (server *Server) Plan(ctx context.Context, plan Plan) error {
 
 // Await checks whether planned HTTP calls have happened yet.
 func (server *Server) Await(_ context.Context) (CheckResult, error) {
-	server.mu.Lock()
-	plan := clonePlan(server.plan)
-	observed := cloneObservedRequests(server.observed)
-	server.mu.Unlock()
-
-	return evaluate(plan, observed, false)
+	return server.checkPlan(false)
 }
 
 // Verify checks final HTTP call expectations.
@@ -166,12 +165,21 @@ func (server *Server) Verify(ctx context.Context) (CheckResult, error) {
 		return CheckResult{}, fmt.Errorf("verify http calls: %w", err)
 	}
 
+	return server.checkPlan(true)
+}
+
+// checkPlan evaluates a snapshot but rejects servers without an explicit plan.
+func (server *Server) checkPlan(final bool) (CheckResult, error) {
 	server.mu.Lock()
+	if !server.planned {
+		server.mu.Unlock()
+		return CheckResult{}, errors.New("httpmock server is unplanned; call Plan first")
+	}
 	plan := clonePlan(server.plan)
 	observed := cloneObservedRequests(server.observed)
 	server.mu.Unlock()
 
-	return evaluate(plan, observed, true)
+	return evaluate(plan, observed, final)
 }
 
 // ServeHTTP records HTTP requests and returns planned responses.

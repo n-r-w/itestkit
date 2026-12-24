@@ -1,14 +1,14 @@
 package httpmock
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
 	"sort"
 
+	"github.com/n-r-w/itestkit/v2"
 	"github.com/n-r-w/itestkit/v2/internal/jsonsubset"
 )
 
@@ -315,12 +315,12 @@ func matchFormBody(
 }
 
 // matchExactJSONBody checks strict decoded JSON equality.
-func matchExactJSONBody(expected json.RawMessage, actualRaw string) (matched bool, mismatchReason string) {
-	actual, err := decodeStrictJSONAny([]byte(actualRaw))
+func matchExactJSONBody(expected jsontext.Value, actualRaw string) (matched bool, mismatchReason string) {
+	actual, err := itestkit.DecodeExpectedJSON(jsontext.Value(actualRaw))
 	if err != nil {
 		return false, fmt.Sprintf("body mismatch: decode actual json: %v", err)
 	}
-	expectedValue, err := decodeStrictJSONAny(expected)
+	expectedValue, err := itestkit.DecodeExpectedJSON(expected)
 	if err != nil {
 		return false, fmt.Sprintf("body mismatch: decode expected json: %v", err)
 	}
@@ -331,12 +331,12 @@ func matchExactJSONBody(expected json.RawMessage, actualRaw string) (matched boo
 }
 
 // matchSubsetJSONBody checks strict decoded JSON subset matching.
-func matchSubsetJSONBody(expected json.RawMessage, actualRaw string) (matched bool, mismatchReason string) {
-	actual, err := decodeStrictJSONAny([]byte(actualRaw))
+func matchSubsetJSONBody(expected jsontext.Value, actualRaw string) (matched bool, mismatchReason string) {
+	actual, err := itestkit.DecodeExpectedJSON(jsontext.Value(actualRaw))
 	if err != nil {
 		return false, fmt.Sprintf("body_subset mismatch: decode actual json: %v", err)
 	}
-	expectedValue, err := decodeStrictJSONAny(expected)
+	expectedValue, err := itestkit.DecodeExpectedJSON(expected)
 	if err != nil {
 		return false, fmt.Sprintf("body_subset mismatch: decode expected json: %v", err)
 	}
@@ -346,22 +346,6 @@ func matchSubsetJSONBody(expected json.RawMessage, actualRaw string) (matched bo
 	}
 
 	return true, ""
-}
-
-// decodeStrictJSONAny decodes one JSON value and preserves JSON numbers.
-func decodeStrictJSONAny(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, fmt.Errorf("decode json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); err == nil {
-		return nil, errors.New("decode json: trailing data")
-	}
-
-	return value, nil
 }
 
 // expandCalls expands expected_count into an ordered call sequence.

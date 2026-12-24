@@ -1,13 +1,48 @@
-// Package itest contains ready-made preset handlers for outbound checks in the itestkit pipeline.
+// Package itest provides itestkit presets for inbound queue publishing and outbound checks.
 package itest
 
 //go:generate go tool mockgen -source=interfaces.go -destination=interfaces_mock_test.go -package=itest
 
 import (
 	"context"
+	"encoding/json/jsontext"
 
 	"github.com/n-r-w/itestkit/v2/queue/probe"
 )
+
+// InboundHarness publishes fixture messages in the current case's broker namespace.
+type InboundHarness interface {
+	// PublishMessage publishes one message.
+	PublishMessage(ctx context.Context, req PublishRequest) (PublishResult, error)
+	// PublishBatch publishes in request order and reports any partial failure as an error.
+	PublishBatch(ctx context.Context, reqs []PublishRequest) ([]PublishResult, error)
+}
+
+// PublishRequest describes a broker-neutral message to publish.
+type PublishRequest struct {
+	// Topic is the logical destination.
+	Topic string `json:"topic"`
+	// Key is an optional message key.
+	Key *string `json:"key,omitzero"`
+	// Headers are optional message attributes.
+	Headers map[string]string `json:"headers,omitempty"`
+	// Payload stores a JSON message without numeric conversion.
+	Payload jsontext.Value `json:"payload,omitzero"`
+	// RawPayload stores a literal message body instead of JSON.
+	RawPayload *string `json:"raw_payload,omitzero"`
+}
+
+// PublishResult identifies the published record without requiring broker-specific positions.
+type PublishResult struct {
+	// Topic is the logical destination.
+	Topic string `json:"topic"`
+	// Partition is present only when the broker provides one.
+	Partition *int32 `json:"partition,omitzero"`
+	// Offset is present only when the broker provides one.
+	Offset *int64 `json:"offset,omitzero"`
+	// Metadata carries optional broker-specific details.
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
 
 // OutboundHarness describes the minimum harness contract for outbound scenarios.
 type OutboundHarness interface {
