@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -47,39 +48,45 @@ func grpcCodeNames() []string {
 // StatusCodec implements a gRPC status code parser for itestkit.
 type StatusCodec struct{}
 
-// Parse converts the string status code to codes.Code.
-func (StatusCodec) Parse(raw string) (codes.Code, error) {
+// statusCodecCheck verifies the core fixture status contract.
+var _ itestkit.StatusCodec = StatusCodec{}
+
+// Parse validates a fixture status code and returns its canonical gRPC name.
+func (StatusCodec) Parse(raw string) (string, error) {
 	for _, code := range supportedGRPCCodes() {
 		if raw == code.String() {
-			return code, nil
+			return raw, nil
 		}
 	}
 
-	return codes.Unknown, fmt.Errorf("unsupported code: %q", raw)
+	return codes.Unknown.String(), fmt.Errorf("unsupported code: %q", raw)
 }
 
 // Success returns the success code.
-func (StatusCodec) Success() codes.Code {
-	return codes.OK
+func (StatusCodec) Success() string {
+	return codes.OK.String()
 }
 
 // ErrorInspector extracts the code and message from a gRPC error.
 type ErrorInspector struct{}
 
+// errorInspectorCheck verifies the core runtime status contract.
+var _ itestkit.ErrorInspector = ErrorInspector{}
+
 // FromError retrieves the code and message from a runtime error.
-func (ErrorInspector) FromError(err error) (codes.Code, string, bool) {
+func (ErrorInspector) FromError(err error) (code, message string, ok bool) {
 	if errors.Is(err, context.Canceled) {
-		return codes.Canceled, err.Error(), true
+		return codes.Canceled.String(), err.Error(), true
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return codes.DeadlineExceeded, err.Error(), true
+		return codes.DeadlineExceeded.String(), err.Error(), true
 	}
 
 	statusErr, ok := status.FromError(err)
 	if !ok {
-		return codes.Unknown, "", false
+		return codes.Unknown.String(), "", false
 	}
-	return statusErr.Code(), statusErr.Message(), true
+	return statusErr.Code().String(), statusErr.Message(), true
 }
 
 // SupportedCodeNames returns a list of supported assert.code field values.

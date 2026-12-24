@@ -1,13 +1,13 @@
 package grpc
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -17,7 +17,7 @@ import (
 //
 // This is an opt-in helper for human-readable fixtures. It doesn't change behavior
 // base `DecodeProtoJSON(...)` by default.
-func DecodeProtoJSONWithGoogleDateStrings(raw json.RawMessage, msg proto.Message) error {
+func DecodeProtoJSONWithGoogleDateStrings(raw jsontext.Value, msg proto.Message) error {
 	if msg == nil {
 		return errors.New("decode proto json with google date strings: nil message")
 	}
@@ -38,32 +38,12 @@ func DecodeProtoJSONWithGoogleDateStrings(raw json.RawMessage, msg proto.Message
 	return nil
 }
 
-// decodeJSONValueWithNumbers decodes JSON to `any` and stores number tokens as `json.Number`.
-//
-// This is necessary so that intermediate normalization does not lose the accuracy of numeric fields,
-// for now we are only rewriting the necessary fragments of the fixture JSON.
-func decodeJSONValueWithNumbers(raw json.RawMessage) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, fmt.Errorf("decode json: %w", err)
-	}
-
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("decode json: trailing data")
-	}
-
-	return value, nil
-}
-
 // normalizeProtoJSONWithGoogleDateStrings prepares fixture JSON to `protojson.Unmarshal`.
 func normalizeProtoJSONWithGoogleDateStrings(
-	raw json.RawMessage,
+	raw jsontext.Value,
 	descriptor protoreflect.MessageDescriptor,
-) ([]byte, error) {
-	value, err := decodeJSONValueWithNumbers(raw)
+) (jsontext.Value, error) {
+	value, err := itestkit.DecodeExpectedJSON(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -116,10 +96,6 @@ func normalizeProtoFieldValueWithGoogleDateStrings(
 	value any,
 	fieldDescriptor protoreflect.FieldDescriptor,
 ) (any, error) {
-	if value == nil {
-		return json.RawMessage{}, nil
-	}
-
 	if fieldDescriptor.IsList() {
 		listValue, ok := value.([]any)
 		if !ok {

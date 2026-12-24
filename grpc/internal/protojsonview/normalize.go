@@ -2,36 +2,47 @@
 package protojsonview
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
-// NormalizeMessage casts proto.Message to a JSON-like value.
+// NormalizeMessage projects protobuf JSON using proto field names.
 func NormalizeMessage(msg proto.Message) (any, error) {
+	return NormalizeMessageWithOptions(msg, defaultOptions())
+}
+
+// NormalizeMessageWithOptions projects protobuf JSON using caller-supplied settings.
+func NormalizeMessageWithOptions(msg proto.Message, opts protojson.MarshalOptions) (any, error) {
 	if msg == nil {
 		return nil, errors.New("normalize proto message: nil message")
 	}
-
-	var marshalOptions protojson.MarshalOptions
-	marshalOptions.UseProtoNames = true
-
-	raw, err := marshalOptions.Marshal(msg)
+	raw, err := opts.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("normalize proto message: %w", err)
 	}
+	return itestkit.DecodeExpectedJSON(raw)
+}
 
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	var normalized any
-	if err = decoder.Decode(&normalized); err != nil {
-		return nil, fmt.Errorf("normalize proto message: %w", err)
+// NormalizeValue uses JSON v2 for traversal, tag semantics, and Go container cycle detection.
+func NormalizeValue(value any) (any, error) {
+	// JSON v2 writes nil pointers as null without calling the registered marshaler.
+	marshalers := json.WithMarshalers(json.MarshalFunc(defaultOptions().Marshal))
+	raw, err := json.Marshal(value, marshalers,
+		json.Deterministic(true), json.FormatNilMapAsNull(true), json.FormatNilSliceAsNull(true))
+	if err != nil {
+		return nil, fmt.Errorf("normalize value: %w", err)
 	}
+	return itestkit.DecodeExpectedJSON(raw)
+}
 
-	return normalized, nil
+// defaultOptions preserves proto field names in fixture comparisons and templates.
+func defaultOptions() protojson.MarshalOptions {
+	var opts protojson.MarshalOptions
+	opts.UseProtoNames = true
+	return opts
 }

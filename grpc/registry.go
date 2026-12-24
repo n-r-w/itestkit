@@ -11,6 +11,7 @@ import (
 
 // Registry stores a set of gRPC specs and implements itestkit.HandlerRegistry.
 type Registry[C any] struct {
+	// specs is the registry's private copy of the handler definitions.
 	specs map[string]HandlerSpec[C]
 }
 

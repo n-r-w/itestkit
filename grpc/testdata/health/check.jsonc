@@ -1,0 +1,36 @@
+{
+  // Use both registration helpers against the generated health client over bufconn.
+  "name": "unary health checks consume expected errors and continue",
+  "steps": [
+    {
+      "id": "check",
+      "kind": "action",
+      "handler": "Check",
+      "request": {},
+      "expect": { "status": "SERVING" }
+    },
+    {
+      "id": "missing",
+      "kind": "action",
+      "handler": "ClientCheck",
+      "request": { "service": "missing" },
+      "expect_error": { "code": "NotFound", "message_contains": "unknown service" }
+    },
+    {
+      // The configured call option rejects the two-byte serving-status response.
+      "id": "receive-limit",
+      "kind": "action",
+      "handler": "LimitedCheck",
+      "request": {},
+      "expect_error": { "code": "ResourceExhausted" }
+    },
+    {
+      "id": "recovery",
+      "kind": "action",
+      "handler": "ClientCheck",
+      "request": {},
+      "expect": { "status": "SERVING" }
+    }
+  ],
+  "assert": { "code": "OK", "response": { "status": "SERVING" } }
+}

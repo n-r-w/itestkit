@@ -1,7 +1,7 @@
 package grpc
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 
@@ -13,7 +13,7 @@ import (
 //
 // This is the basic decode path for gRPC helpers. For non-standard form fixture JSON
 // it can be wrapped in a custom decode hook at the `HandlerSpec` level.
-func DecodeProtoJSON(raw json.RawMessage, msg proto.Message) error {
+func DecodeProtoJSON(raw jsontext.Value, msg proto.Message) error {
 	if msg == nil {
 		return errors.New("decode proto json: nil message")
 	}

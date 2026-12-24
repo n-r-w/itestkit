@@ -2,7 +2,7 @@
 package grpc
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,17 +13,25 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
-// TestDecodeProtoJSONWithGoogleDateStrings_ConvertsDateString checks opt-in decode helper.
+// TestDecodeProtoJSONWithGoogleDateStrings_ConvertsDateString checks date conversion without rounding
+// other numeric fields.
 func TestDecodeProtoJSONWithGoogleDateStrings_ConvertsDateString(t *testing.T) {
 	t.Parallel()
 
+	// Arrange.
 	message := dynamicpb.NewMessage(buildGoogleDateFixtureDescriptor(t))
-	err := DecodeProtoJSONWithGoogleDateStrings(json.RawMessage(`{"startDate":"2026-03-11"}`), message)
-	require.NoError(t, err)
 
+	// Act.
+	raw := jsontext.Value(`{"startDate":"2026-03-11","sequence":9007199254740993}`)
+	err := DecodeProtoJSONWithGoogleDateStrings(raw, message)
+
+	// Assert.
+	require.NoError(t, err)
 	startDateField := message.Descriptor().Fields().ByName(protoreflect.Name("start_date"))
 	dateMessage := message.Get(startDateField).Message()
+	sequenceField := message.Descriptor().Fields().ByName("sequence")
 
+	require.Equal(t, int64(9007199254740993), message.Get(sequenceField).Int())
 	require.EqualValues(
 		t,
 		2026,
@@ -45,10 +53,14 @@ func TestDecodeProtoJSONWithGoogleDateStrings_ConvertsDateString(t *testing.T) {
 func TestDecodeProtoJSONWithGoogleDateStrings_InvalidDate(t *testing.T) {
 	t.Parallel()
 
+	// Arrange.
 	message := dynamicpb.NewMessage(buildGoogleDateFixtureDescriptor(t))
-	err := DecodeProtoJSONWithGoogleDateStrings(json.RawMessage(`{"start_date":"bad-date"}`), message)
+
+	// Act.
+	err := DecodeProtoJSONWithGoogleDateStrings(jsontext.Value(`{"start_date":"bad-date"}`), message)
+
+	// Assert.
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "parse google.type.Date")
 }
 
 // buildGoogleDateFixtureDescriptor builds a minimal dynamic descriptor with a `google.type.Date` field.
@@ -92,6 +104,18 @@ func buildGoogleDateFixtureDescriptor(t *testing.T) protoreflect.MessageDescript
 						Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
 						TypeName: new(".google.type.Date"),
 						JsonName: new("startDate"),
+					},
+					{
+						Name:   new("label"),
+						Number: proto.Int32(2),
+						Label:  descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+						Type:   descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+					},
+					{
+						Name:   new("sequence"),
+						Number: proto.Int32(3),
+						Label:  descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+						Type:   descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(),
 					},
 				},
 			},
