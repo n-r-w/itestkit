@@ -295,6 +295,27 @@ func TestMatchExpectedJSON_PartialDiagnostics(t *testing.T) {
 	require.NotContains(t, arrayErr.Error(), "length mismatch")
 }
 
+// TestValidateExpectedJSON verifies matcher validation without running a comparison.
+func TestValidateExpectedJSON(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	validPartial := mustDecodeExpectedJSON(t, `{"status":200,"body":{"$matches":"^ok$"},"extra":{"$present":true}}`)
+	invalidRegex := mustDecodeExpectedJSON(t, `{"body":{"$matches":"["}}`)
+	invalidPlacement := mustDecodeExpectedJSON(t, `{"$present":true}`)
+
+	// Act
+	validErr := ValidateExpectedJSON(validPartial, MatchModePartial)
+	regexErr := ValidateExpectedJSON(invalidRegex, MatchModePartial)
+	placementErr := ValidateExpectedJSON(invalidPlacement, MatchModeExact)
+	modeErr := ValidateExpectedJSON(validPartial, MatchMode("unknown"))
+
+	// Assert
+	require.NoError(t, validErr)
+	require.ErrorContains(t, regexErr, "invalid $matches matcher")
+	require.Error(t, placementErr)
+	require.ErrorContains(t, modeErr, "unsupported match mode")
+}
+
 // mustDecodeExpectedJSON decodes JSON templates for matcher API tests.
 func mustDecodeExpectedJSON(t *testing.T, raw string) any {
 	t.Helper()

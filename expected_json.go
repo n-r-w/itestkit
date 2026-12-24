@@ -21,24 +21,39 @@ const (
 // DecodeExpectedJSON decodes arbitrary JSON into an owned, lossless tree.
 func DecodeExpectedJSON(raw jsontext.Value) (any, error) { return decodeJSONTree(raw) }
 
+// ValidateExpectedJSON normalizes expected JSON and validates matcher definitions and placement for mode.
+func ValidateExpectedJSON(expected any, mode MatchMode) error {
+	_, err := prepareExpectedJSON(expected, mode)
+	return err
+}
+
 // MatchExpectedJSON compares canonical JSON values and fixture-authored matchers.
 func MatchExpectedJSON(expected, actual any, mode MatchMode) error {
-	if mode != MatchModeExact && mode != MatchModePartial {
-		return fmt.Errorf("unsupported match mode %q", mode)
-	}
-	want, err := NormalizeJSONValue(expected)
+	want, err := prepareExpectedJSON(expected, mode)
 	if err != nil {
-		return fmt.Errorf("normalize expected JSON: %w", err)
+		return err
 	}
 	got, err := NormalizeJSONValue(actual)
 	if err != nil {
 		return fmt.Errorf("normalize actual JSON: %w", err)
 	}
+	return compareJSONTree(want, got, mode)
+}
+
+// prepareExpectedJSON validates mode and returns a normalized, matcher-marked expectation tree.
+func prepareExpectedJSON(expected any, mode MatchMode) (any, error) {
+	if mode != MatchModeExact && mode != MatchModePartial {
+		return nil, fmt.Errorf("unsupported match mode %q", mode)
+	}
+	want, err := NormalizeJSONValue(expected)
+	if err != nil {
+		return nil, fmt.Errorf("normalize expected JSON: %w", err)
+	}
 	want, _ = markMatchers(want)
 	if validateErr := validateMatchTree(want, mode, "$", false); validateErr != nil {
-		return validateErr
+		return nil, validateErr
 	}
-	return compareJSONTree(want, got, mode)
+	return want, nil
 }
 
 // compareJSONTree compares a compiled expectation or a literal canonical tree.
