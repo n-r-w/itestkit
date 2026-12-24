@@ -106,6 +106,9 @@ func (c config) resolveStreams(harness any) (*SSEStreams, error) {
 	if !liveCapable || c.mode == inProcess {
 		return nil, errors.New("SSE requires live transport (HTTPBaseURL)")
 	}
+	if _, err := selectTransportMode(harness, c.mode); err != nil {
+		return nil, err
+	}
 	provider, ok := harness.(streamsProvider)
 	if !ok {
 		return nil, errors.New("SSE requires HTTPSSEStreams() *httpkit.SSEStreams")

@@ -112,14 +112,16 @@ func TestSSEEndOfStream(t *testing.T) {
 		name, wire, options string
 		count               int
 		value               any
-		wantError           bool
+		wantError           string
 	}{
-		{"clean EOF", "data: 123\n\n", `,"allow_eof":true`, 2, itestkit.JSONNumber("123"), false},
-		{"disallowed EOF", "data: 123\n\n", "", 2, nil, true},
-		{"truncated", "data: 123\n\ndata: 456\n", `,"allow_truncation":true`, 2, itestkit.JSONNumber("123"), false},
-		{"EOF flag does not permit truncation", "data: 123\n\ndata: 456", `,"allow_eof":true`, 2, nil, true},
-		{"text", "data: true\n\n", `,"data_format":"text"`, 1, "true", false},
-		{"invalid JSON", "data: not json\n\n", "", 1, nil, true},
+		{"clean EOF", "data: 123\n\n", `,"allow_eof":true`, 2, itestkit.JSONNumber("123"), ""},
+		{"disallowed EOF", "data: 123\n\n", "", 2, nil, "EOF"},
+		{"truncated", "data: 123\n\ndata: 456\n", `,"allow_truncation":true`, 2, itestkit.JSONNumber("123"), ""},
+		{"EOF flag does not permit truncation", "data: 123\n\ndata: 456", `,"allow_eof":true`, 2, nil, "truncated SSE frame"},
+		{"text", "data: true\n\n", `,"data_format":"text"`, 1, "true", ""},
+		{"invalid JSON", "data: not json\n\n", "", 1, nil, "decode SSE event data"},
+		{"empty JSON is not EOF", "data:\n\n", `,"allow_eof":true`, 1, nil, "decode SSE event data"},
+		{"empty text is an event", "data:\n\n", `,"allow_eof":true,"data_format":"text"`, 1, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -132,8 +134,8 @@ func TestSSEEndOfStream(t *testing.T) {
 			// Act
 			got, err := sseFixture(t.Context(), reg, h, ReadSSEHandlerName, fmt.Sprintf(`{"name":"feed","count":%d%s}`, tc.count, tc.options))
 			// Assert
-			if tc.wantError {
-				require.Error(t, err)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
 				return
 			}
 			require.NoError(t, err)

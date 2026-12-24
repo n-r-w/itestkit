@@ -107,11 +107,35 @@ type stateWait struct {
 
 // observeState retries only a successful HTTP observation that does not match the expectation.
 func (c config) observeState(ctx context.Context, harness any, spec *Request, wait stateWait) (*Response, error) {
+	// Stream closure interrupts observations, but only the wait context owns the overall deadline.
+	observationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(wait.stream.ctx, cancel)
+	defer stop()
+
 	var lastMismatch error
+	attempts, wakeups := 0, 0
+	finish := func(err error) error {
+		if expiry := ctx.Err(); expiry != nil {
+			err = expiry
+		} else if closed := wait.stream.ctx.Err(); err == nil && closed != nil {
+			return fmt.Errorf("SSE stream %q is closed: %w", wait.name, closed)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			timeout := fmt.Errorf("WaitForHTTPState timed out (HTTP attempts: %d, matching SSE wakeups: %d): %w",
+				attempts, wakeups, err)
+			return errors.Join(timeout, lastMismatch)
+		}
+		return err
+	}
 	for {
-		response, err := c.call(ctx, harness, spec, live)
+		if err := finish(nil); err != nil {
+			return nil, err
+		}
+		attempts++
+		response, err := c.call(observationCtx, harness, spec, live)
 		if err != nil {
-			return nil, waitFailure(ctx, err, lastMismatch)
+			return nil, finish(err)
 		}
 		actual, err := itestkit.NormalizeJSONValue(response)
 		if err != nil {
@@ -119,26 +143,17 @@ func (c config) observeState(ctx context.Context, harness any, spec *Request, wa
 		}
 		mismatch := itestkit.MatchExpectedJSON(wait.expected, actual, wait.mode)
 		if mismatch == nil {
-			if err = ctx.Err(); err != nil {
-				return nil, errors.Join(err, lastMismatch)
+			// Check the bound instance directly; its cancellation callback may not have run yet.
+			if finishErr := finish(nil); finishErr != nil {
+				return nil, finishErr
 			}
 			return response, nil
 		}
 		lastMismatch = mismatch
 		policy := readPolicy{count: 1, allowEOF: false, allowTruncation: false}
 		if _, readErr := wait.streams.read(ctx, wait.name, wait.stream, policy, wait.filter); readErr != nil {
-			return nil, waitFailure(ctx, readErr, lastMismatch)
+			return nil, finish(readErr)
 		}
+		wakeups++
 	}
-}
-
-// waitFailure preserves the observation diff when a deadline terminates the operation.
-func waitFailure(ctx context.Context, err, mismatch error) error {
-	if expiry := ctx.Err(); expiry != nil {
-		err = expiry
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.Join(err, mismatch)
-	}
-	return err
 }

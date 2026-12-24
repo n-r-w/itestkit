@@ -113,9 +113,16 @@ func (c config) handshake(ctx context.Context, harness any, stream *sseStream, s
 func (c config) executeHandshake(
 	ctx context.Context, harness any, stream *sseStream, spec *Request, target transport,
 ) (*http.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req, jar, err := c.prepareRequest(ctx, harness, spec, target, eventStreamMediaType)
 	if err != nil {
 		return nil, err
+	}
+	// Preparation may cancel the operation before its guard cancels the stream.
+	if expiry := ctx.Err(); expiry != nil {
+		return nil, expiry
 	}
 	resp, err := target.execute(req.WithContext(stream.ctx))
 	if err != nil {

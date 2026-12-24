@@ -1,6 +1,7 @@
 package httpkit
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -36,25 +37,44 @@ func TestLiveHTTP1Chunked(t *testing.T) {
 	}}, got)
 }
 
-// TestLiveRawRequest checks literal query bytes and a binary entity independently of representation capture.
+// TestLiveRawRequest checks literal query bytes at signing and receipt on both transports.
 func TestLiveRawRequest(t *testing.T) {
 	t.Parallel()
 	// Arrange
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const rawQuery = "q=%2b+%20&&first&x=%#hash&flag=1"
+	receiver := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/caf%C3%A9/%2F/a%2Fb", r.URL.EscapedPath())
 		assert.Equal(t, "/café///a/b", r.URL.Path)
-		assert.Equal(t, "q=%2b+%20&&first&x=%", r.URL.RawQuery)
+		assert.Equal(t, rawQuery, r.URL.RawQuery)
+		assert.Equal(t, "/caf%C3%A9/%2F/a%2Fb?"+rawQuery, r.RequestURI)
 		entity, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		assert.Equal(t, []byte{0xff, 0x00, 0x01}, entity)
 		w.WriteHeader(http.StatusNoContent)
-	}))
+	})
+	server := httptest.NewServer(receiver)
 	t.Cleanup(server.Close)
-	h := &liveHarness{base: server.URL, client: nil, jar: nil, streams: nil, secret: nil}
-	// Act
-	got, err := callFixture(t.Context(), NewCallHandler[*liveHarness](), h, `{"method":"POST","path":"/café/%2F/{value}",
-  "path_params":{"value":"a/b"},"raw_query":"q=%2b+%20&&first&x=%","raw_body_base64":"/wAB"}`)
-	// Assert
-	require.NoError(t, err)
-	assertResponse(t, map[string]any{"status": http.StatusNoContent}, got)
+	for _, harness := range []any{
+		&liveHarness{base: server.URL, client: nil, jar: nil, streams: nil, secret: nil},
+		newGeneratedHarness(t, receiver, nil),
+	} {
+		signed := false
+		h := NewCallHandler[any](WithAuthScheme("observe", func(_ context.Context, _ any, r *http.Request, _ []byte) error {
+			signed = true
+			assert.Equal(t, rawQuery, r.URL.RawQuery)
+			assert.Empty(t, r.URL.Fragment)
+			return nil
+		}))
+		// Act
+		got, err := callFixture(t.Context(), h, harness, `{"method":"POST","path":"/café/%2F/{value}","auth":"observe",
+  "path_params":{"value":"a/b"},"raw_query":"q=%2b+%20&&first&x=%#hash&flag=1","raw_body_base64":"/wAB"}`)
+		// Assert
+		require.NoError(t, err)
+		assert.True(t, signed)
+		assertResponse(t, map[string]any{"status": http.StatusNoContent}, got)
+		signed = false
+		_, err = callFixture(t.Context(), h, harness, `{"method":"GET","path":"/","auth":"observe","raw_query":"q=x\u000a"}`)
+		require.Error(t, err)
+		assert.False(t, signed)
+	}
 }

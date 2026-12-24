@@ -18,8 +18,11 @@ const (
 	defaultEventName     = "message"
 )
 
-// errTruncatedFrame distinguishes a partial final frame from clean EOF.
-var errTruncatedFrame = errors.New("truncated SSE frame")
+// Frame termination markers distinguish clean and incomplete stream endings from decoding failures.
+var (
+	errEndOfStream    = fmt.Errorf("end of SSE stream: %w", io.EOF)
+	errTruncatedFrame = errors.New("truncated SSE frame")
+)
 
 // SSEEvent is a dispatched event that satisfied the requested filters.
 type SSEEvent struct {
@@ -59,8 +62,12 @@ func (p *eventParser) nextFrame() (eventFrame, error) {
 	for {
 		line, err := p.readLine()
 		if err != nil {
-			if errors.Is(err, io.EOF) && (pending || line != "") {
-				return eventFrame{}, errTruncatedFrame
+			// Only the reader's bare EOF marks the end of framing.
+			if err == io.EOF { //nolint:errorlint // A wrapped I/O failure is not a clean end.
+				if pending || line != "" {
+					return eventFrame{}, errTruncatedFrame
+				}
+				return eventFrame{}, errEndOfStream
 			}
 			return eventFrame{}, err
 		}

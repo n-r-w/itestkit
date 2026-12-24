@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"io"
 	"strings"
 )
 
@@ -67,7 +66,7 @@ type readPolicy struct {
 
 // accepts reports whether the framing error should be suppressed.
 func (p readPolicy) accepts(err error) bool {
-	return p.allowEOF && errors.Is(err, io.EOF) || p.allowTruncation && errors.Is(err, errTruncatedFrame)
+	return p.allowEOF && errors.Is(err, errEndOfStream) || p.allowTruncation && errors.Is(err, errTruncatedFrame)
 }
 
 // read collects frames under a single guard, retiring only the read stream on terminal errors.

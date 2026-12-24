@@ -141,6 +141,9 @@ func (r Request) buildURL(base *url.URL) (url.URL, error) {
 	result.ForceQuery = false
 	result.RawQuery = url.Values(r.Query).Encode()
 	if r.RawQuery != nil {
+		if strings.IndexFunc(*r.RawQuery, func(r rune) bool { return r < ' ' || r == '\x7f' }) >= 0 {
+			return url.URL{}, errors.New("raw_query must not contain ASCII control characters")
+		}
 		result.RawQuery = *r.RawQuery
 	}
 	return result, nil
@@ -216,10 +219,14 @@ func (c config) prepareRequest(
 	if method == "" {
 		return nil, nil, errors.New("method is required")
 	}
+	// A raw query can contain a literal '#'; parsing it as part of a URL would discard the suffix.
+	rawQuery := endpoint.RawQuery
+	endpoint.RawQuery = ""
 	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, fmt.Errorf("build HTTP request: %w", err)
 	}
+	req.URL.RawQuery = rawQuery
 	if headerErr := c.applyHeaders(req, spec, contentType, defaultAccept); headerErr != nil {
 		return nil, nil, headerErr
 	}

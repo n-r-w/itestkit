@@ -30,22 +30,33 @@ type transport struct {
 	owned *http.Transport
 }
 
+// selectTransportMode resolves automatic selection without accessing harness state.
+func selectTransportMode(harness any, mode transportMode) (transportMode, error) {
+	if mode != automatic {
+		return mode, nil
+	}
+	_, hasLocal := harness.(handlerProvider)
+	_, hasRemote := harness.(baseURLProvider)
+	switch {
+	case hasLocal && hasRemote:
+		return automatic, errors.New("ambiguous HTTP transport: select WithInProcessTransport or WithLiveTransport")
+	case hasLocal:
+		return inProcess, nil
+	case hasRemote:
+		return live, nil
+	default:
+		return automatic, errors.New("HTTP harness requires HTTPHandler or HTTPBaseURL")
+	}
+}
+
 // resolveTransport resolves current capabilities and checks wire support before request building.
 func (c config) resolveTransport(harness any, mode transportMode, wire *WireConfig) (transport, error) {
+	mode, err := selectTransportMode(harness, mode)
+	if err != nil {
+		return transport{}, err
+	}
 	local, hasLocal := harness.(handlerProvider)
 	remote, hasRemote := harness.(baseURLProvider)
-	if mode == automatic {
-		switch {
-		case hasLocal && hasRemote:
-			return transport{}, errors.New("ambiguous HTTP transport: select WithInProcessTransport or WithLiveTransport")
-		case hasLocal:
-			mode = inProcess
-		case hasRemote:
-			mode = live
-		default:
-			return transport{}, errors.New("HTTP harness requires HTTPHandler or HTTPBaseURL")
-		}
-	}
 	if mode == live {
 		if !hasRemote {
 			return transport{}, errors.New("live transport requires HTTPBaseURL")
