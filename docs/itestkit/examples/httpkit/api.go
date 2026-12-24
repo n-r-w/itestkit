@@ -1,12 +1,12 @@
-// Package httpserverexample shows JSONC-driven tests for an in-process HTTP API.
-package httpserverexample
+// Package httpkitexample tests the same HTTP API in-process and over loopback.
+package httpkitexample
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 const (
@@ -263,7 +263,7 @@ func decodeUpdateEmailRequest(writer http.ResponseWriter, request *http.Request)
 func writeJSON(writer http.ResponseWriter, status int, response any) {
 	writer.Header().Set(contentTypeHeader, jsonContentType)
 	writer.WriteHeader(status)
-	if err := json.NewEncoder(writer).Encode(response); err != nil {
+	if err := json.MarshalWrite(writer, response); err != nil {
 		return
 	}
 }

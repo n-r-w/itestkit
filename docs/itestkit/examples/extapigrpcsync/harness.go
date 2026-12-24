@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	itestkitbufconn "github.com/n-r-w/itestkit/grpc/bufconn"
+	itestkitbufconn "github.com/n-r-w/itestkit/grpc/v2/bufconn"
+	"github.com/n-r-w/itestkit/v2"
 	grpcpkg "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -344,31 +344,14 @@ func parseInboundServiceChain(raw string) ([]string, error) {
 	return serviceChain, nil
 }
 
-// grpcSyncHarnessFactory creates a per-case harness and implements suite lifecycle for the example.
+// grpcSyncHarnessFactory creates a per-case harness.
 type grpcSyncHarnessFactory struct{}
 
 var (
-	_ itestkit.HarnessFactory[*grpcSyncHarness]                    = (*grpcSyncHarnessFactory)(nil)
-	_ itestkit.SuiteLifecycle[struct{}]                            = (*grpcSyncHarnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, *grpcSyncHarness] = (*grpcSyncHarnessFactory)(nil)
 )
 
-// New starts isolated internal API and external mock environment for one case.
-func (grpcSyncHarnessFactory) New(t *testing.T) *grpcSyncHarness {
+// NewCaseHarness creates isolated state for one scenario.
+func (grpcSyncHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *grpcSyncHarness {
 	return newGRPCSyncHarness(t)
-}
-
-// SetupSuite prepares suite context; no shared resources are required in this example.
-func (grpcSyncHarnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources; in this example cleanup happens via t.Cleanup.
-func (grpcSyncHarnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
-
-// NewCaseHarness creates a new harness for each case based on suite context.
-func (factory grpcSyncHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *grpcSyncHarness {
-	return factory.New(t)
 }

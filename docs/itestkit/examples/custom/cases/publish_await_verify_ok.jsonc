@@ -1,4 +1,5 @@
 {
+    // Use the publish result as the await input and assert the successful retry.
     "name": "publish await verify flow",
     "steps": [
         {
@@ -14,8 +15,9 @@
             "kind": "await",
             "handler": "AwaitProcessed",
             "request": {
-                "event_id": "event-42"
+                "event_id": "{{steps.publish-1.response.event_id}}"
             },
+            "expect": { "state": "processed" },
             "retry": {
                 "timeout_ms": 300,
                 "interval_ms": 10,
@@ -26,12 +28,7 @@
             "id": "verify-1",
             "kind": "verify",
             "handler": "VerifyState",
-            "request": {
-                "expected": {
-                    "state": "processed",
-                    "event_id": { "$present": true }
-                }
-            }
+            "request": {}
         }
     ],
     "assert": {

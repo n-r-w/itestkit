@@ -3,7 +3,7 @@
 This example demonstrates a structure closely resembling a real-world project:
 
 1. `docs/itestkit/examples/real/service` - service code.
-2. `docs/itestkit/examples/real/itests` - integration tests using `itestkit`.
+2. `docs/itestkit/examples/real/itests` - integration tests using `github.com/n-r-w/itestkit/v2` and `github.com/n-r-w/itestkit/grpc/v2`.
 
 ## What's in `service`
 

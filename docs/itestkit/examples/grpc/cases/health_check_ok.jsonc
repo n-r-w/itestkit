@@ -1,4 +1,5 @@
 {
+    // A successful health RPC returns the expected protobuf status.
     "name": "grpc health check response contains SERVING",
     "steps": [
         {
@@ -12,7 +13,6 @@
     ],
     "assert": {
         "code": "OK",
-        "message_contains": "SERVING",
         "response_from_step": "action-check",
         "response": {
             "status": "SERVING"

@@ -1,10 +1,10 @@
-package httpserverexample
+package httpkitexample
 
 import (
 	"fmt"
 
-	"github.com/n-r-w/itestkit"
-	itestkithttpserver "github.com/n-r-w/itestkit/httpserver"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/httpkit"
 )
 
 // xlsxResponseBodyType selects report summary normalization for XLSX-like responses.
@@ -20,12 +20,12 @@ type reportBodyConfig struct {
 // reportBodyNormalizer converts binary report bytes into a stable JSON-safe summary.
 type reportBodyNormalizer struct{}
 
-// compileTimeReportBodyNormalizerCheck verifies the implementation of httpserver.BodyNormalizer.
-var _ itestkithttpserver.BodyNormalizer = reportBodyNormalizer{}
+// compileTimeReportBodyNormalizerCheck verifies the implementation of httpkit.BodyNormalizer.
+var _ httpkit.BodyNormalizer = reportBodyNormalizer{}
 
 // NormalizeHTTPBody handles report response bodies declared with response_body.type=xlsx.
 func (reportBodyNormalizer) NormalizeHTTPBody(
-	ctx itestkithttpserver.BodyNormalizationContext,
+	ctx httpkit.BodyNormalizationContext,
 ) (body any, handled bool, err error) {
 	if len(ctx.Request.ResponseBody) == 0 {
 		return nil, false, nil
@@ -49,11 +49,17 @@ func (reportBodyNormalizer) NormalizeHTTPBody(
 	}, true, nil
 }
 
-// newRegistry registers the preset CallHTTP handler for inbound HTTP API calls.
-func newRegistry() itestkit.MapRegistry[*harness] {
-	return itestkithttpserver.NewRegistry[*harness](
-		nil,
-		itestkithttpserver.WithBaseURL("http://api.example.test"),
-		itestkithttpserver.WithBodyNormalizer(reportBodyNormalizer{}),
+// newRegistry exposes in-process calls and opts the live report into wire capture.
+func newRegistry() (itestkit.MapRegistry[*harness], error) {
+	return httpkit.NewRegistry[*harness](
+		map[string]itestkit.Handler[*harness]{
+			"CallLiveHTTP": httpkit.NewCallHandler[*harness](
+				httpkit.WithLiveTransport(), httpkit.WithCaptureMediaType(),
+				httpkit.WithBodyNormalizer(reportBodyNormalizer{}),
+			),
+		},
+		httpkit.WithInProcessTransport(),
+		httpkit.WithBaseURL("http://api.example.test"),
+		httpkit.WithBodyNormalizer(reportBodyNormalizer{}),
 	)
 }

@@ -2,10 +2,8 @@
 package grpc
 
 import (
-	"context"
-
-	"github.com/n-r-w/itestkit"
-	itestkitgrpc "github.com/n-r-w/itestkit/grpc"
+	itestkitgrpc "github.com/n-r-w/itestkit/grpc/v2"
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/grpc/health/grpc_health_v1"
 )
 
@@ -22,21 +20,10 @@ func normalizeHealthResponse(response *grpc_health_v1.HealthCheckResponse) (any,
 // newHandlerRegistry builds gRPC handlers for the example.
 func newHandlerRegistry() itestkit.HandlerRegistry[grpc_health_v1.HealthClient] {
 	return itestkitgrpc.NewRegistry(map[string]itestkitgrpc.HandlerSpec[grpc_health_v1.HealthClient]{
-		"Check": itestkitgrpc.NewHandlerSpec(
+		"Check": itestkitgrpc.NewUnaryClientSpec(
 			"Check",
-			func() *grpc_health_v1.HealthCheckRequest {
-				return &grpc_health_v1.HealthCheckRequest{Service: ""}
-			},
-			func() *grpc_health_v1.HealthCheckResponse {
-				return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_UNKNOWN}
-			},
-			func(
-				ctx context.Context,
-				client grpc_health_v1.HealthClient,
-				request *grpc_health_v1.HealthCheckRequest,
-			) (*grpc_health_v1.HealthCheckResponse, error) {
-				return client.Check(ctx, request)
-			},
+			func(client grpc_health_v1.HealthClient) grpc_health_v1.HealthClient { return client },
+			grpc_health_v1.HealthClient.Check,
 			normalizeHealthResponse,
 		),
 	})

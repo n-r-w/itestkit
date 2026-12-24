@@ -1,6 +1,14 @@
+// Package queue demonstrates inbound publish presets with an in-memory broker.
 package queue
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/queue/itest"
+)
 
 const (
 	// consumeReadyAttempt defines the attempt on which the consumer starts processing successfully.
@@ -17,18 +25,6 @@ type initEnvironmentRequest struct{}
 // initEnvironmentResponse confirms that the environment is initialized.
 type initEnvironmentResponse struct {
 	QueueDepth int `json:"queue_depth"`
-}
-
-// publishOrderRequest describes a message published to "Kafka".
-type publishOrderRequest struct {
-	OrderID string `json:"order_id"`
-	Amount  int    `json:"amount"`
-}
-
-// publishOrderResponse returns publication metadata.
-type publishOrderResponse struct {
-	Topic  string `json:"topic"`
-	Offset int    `json:"offset"`
 }
 
 // awaitConsumptionRequest describes waiting for a specific message to be consumed.
@@ -55,8 +51,10 @@ type verifyOrderResponse struct {
 
 // brokerMessage models a message in the queue.
 type brokerMessage struct {
-	OrderID string
-	Amount  int
+	// OrderID identifies the order that the consumer must persist.
+	OrderID string `json:"order_id"`
+	// Amount is the order total in minor currency units.
+	Amount int `json:"amount"`
 }
 
 // storedOrder models a record stored in the in-memory DB.
@@ -70,8 +68,10 @@ type queueClient struct {
 	brokerMessages   []brokerMessage
 	storedOrders     map[string]storedOrder
 	consumerAttempts map[string]int
-	nextOffset       int
 }
+
+// inboundContract ensures the fixture preset can publish into the in-memory broker.
+var _ itest.InboundHarness = (*queueClient)(nil)
 
 // newQueueClient creates a clean in-memory state for one case.
 func newQueueClient() *queueClient {
@@ -79,7 +79,6 @@ func newQueueClient() *queueClient {
 		brokerMessages:   make([]brokerMessage, 0),
 		storedOrders:     make(map[string]storedOrder),
 		consumerAttempts: make(map[string]int),
-		nextOffset:       0,
 	}
 }
 
@@ -91,21 +90,39 @@ func (client *queueClient) InitEnvironment(
 	client.brokerMessages = client.brokerMessages[:0]
 	client.storedOrders = make(map[string]storedOrder)
 	client.consumerAttempts = make(map[string]int)
-	client.nextOffset = 0
 
 	return &initEnvironmentResponse{QueueDepth: 0}, nil
 }
 
-// PublishOrder writes a message to the in-memory queue as a publish step.
-func (client *queueClient) PublishOrder(
-	_ context.Context,
-	request *publishOrderRequest,
-) (*publishOrderResponse, error) {
-	client.brokerMessages = append(client.brokerMessages, brokerMessage{OrderID: request.OrderID, Amount: request.Amount})
-	offset := client.nextOffset
-	client.nextOffset++
+// PublishMessage writes one broker-neutral message to the in-memory queue.
+func (client *queueClient) PublishMessage(
+	_ context.Context, request itest.PublishRequest,
+) (itest.PublishResult, error) {
+	// The simulated consumer subscribes only to orders and expects a JSON envelope.
+	if request.Topic != "orders" {
+		return itest.PublishResult{}, fmt.Errorf("unsupported topic %q", request.Topic)
+	}
+	var message brokerMessage
+	if err := itestkit.DecodeStrictJSON(request.Payload, &message); err != nil {
+		return itest.PublishResult{}, err
+	}
+	client.brokerMessages = append(client.brokerMessages, message)
+	return itest.PublishResult{Topic: request.Topic, Partition: nil, Offset: nil, Metadata: nil}, nil
+}
 
-	return &publishOrderResponse{Topic: "orders", Offset: offset}, nil
+// PublishBatch publishes messages in fixture order.
+func (client *queueClient) PublishBatch(
+	ctx context.Context, requests []itest.PublishRequest,
+) ([]itest.PublishResult, error) {
+	results := make([]itest.PublishResult, 0, len(requests))
+	for _, request := range requests {
+		result, err := client.PublishMessage(ctx, request)
+		if err != nil {
+			return results, err
+		}
+		results = append(results, result)
+	}
+	return results, nil
 }
 
 // AwaitConsumption simulates eventual consistency and moves a message from queue to DB.
@@ -119,18 +136,12 @@ func (client *queueClient) AwaitConsumption(
 
 	message, exists := client.findBrokerMessage(request.OrderID)
 	if !exists {
-		return &awaitConsumptionResponse{State: "missing"}, queueStatusError{
-			code:    queueStatusFailed,
-			message: "message is not published",
-		}
+		return &awaitConsumptionResponse{State: "missing"}, errors.New("message is not published")
 	}
 
 	client.consumerAttempts[request.OrderID]++
 	if client.consumerAttempts[request.OrderID] < consumeReadyAttempt {
-		return &awaitConsumptionResponse{State: queueOrderStatePending}, queueStatusError{
-			code:    queueStatusFailed,
-			message: "consumer has not processed message yet",
-		}
+		return &awaitConsumptionResponse{State: queueOrderStatePending}, errors.New("consumer has not processed message yet")
 	}
 
 	client.storedOrders[request.OrderID] = storedOrder(message)
@@ -145,10 +156,8 @@ func (client *queueClient) VerifyOrder(
 ) (*verifyOrderResponse, error) {
 	order, exists := client.storedOrders[request.OrderID]
 	if !exists {
-		return &verifyOrderResponse{OrderID: request.OrderID, Amount: 0, Stored: false}, queueStatusError{
-			code:    queueStatusFailed,
-			message: "order is not stored in database",
-		}
+		return &verifyOrderResponse{OrderID: request.OrderID, Amount: 0, Stored: false},
+			errors.New("order is not stored in database")
 	}
 
 	return &verifyOrderResponse{OrderID: order.OrderID, Amount: order.Amount, Stored: true}, nil

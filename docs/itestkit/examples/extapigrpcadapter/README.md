@@ -1,6 +1,6 @@
 # Adapter-style external gRPC call example
 
-This example shows when to use `itestkit/grpc/bufconn.NewServer` instead of `NewClient`.
+This example shows when to use `itestkit/grpc/v2/bufconn.NewServer` instead of `NewClient`.
 
 Use this pattern when your service dependencies are constructed in adapter style:
 - constructor input is `target + []grpc.DialOption`

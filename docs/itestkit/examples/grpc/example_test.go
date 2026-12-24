@@ -4,8 +4,8 @@ import (
 	"embed"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	testkitgrpc "github.com/n-r-w/itestkit/grpc"
+	testkitgrpc "github.com/n-r-w/itestkit/grpc/v2"
+	"github.com/n-r-w/itestkit/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,16 +19,17 @@ func TestGRPCExample(t *testing.T) {
 	t.Parallel()
 
 	codec := testkitgrpc.StatusCodec{}
-	cases, err := itestkit.LoadCases(casesFS, casesRootDir, newHandlerRegistry(), codec)
+	// Arrange: load the embedded scenarios into the handler registry.
+	cases, err := itestkit.LoadCases(casesFS, casesRootDir, newHandlerRegistry(), itestkit.WithStatusCodec(codec))
 	require.NoError(t, err)
 
+	// Act and assert: execute each scenario and check its fixture expectations.
 	itestkit.RunCases(
 		t,
 		cases,
+		itestkit.NoopLifecycle(),
 		grpcHarnessFactory{},
-		grpcHarnessFactory{},
-		testkitgrpc.ErrorInspector{},
-		codec,
+		itestkit.WithErrorInspector(testkitgrpc.ErrorInspector{}),
 		itestkit.WithContinueOnFailure(),
 	)
 }

@@ -1,8 +1,9 @@
+// Package custom demonstrates JSONC handlers, matchers, and request templates.
 package custom
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 )
 
 const (
@@ -52,16 +53,6 @@ type awaitProcessedResponse struct {
 	State string `json:"state"`
 }
 
-// verifyStateRequest contains a marker-aware expectation for final mock event-flow state.
-type verifyStateRequest struct {
-	Expected any
-}
-
-// verifyStateRequestJSON keeps marker templates as raw JSON until matcher-aware decoding.
-type verifyStateRequestJSON struct {
-	Expected json.RawMessage `json:"expected"`
-}
-
 // verifyStateResponse contains normalized state for assert.
 type verifyStateResponse struct {
 	State   string `json:"state"`
@@ -102,18 +93,12 @@ func (client *echoClient) AwaitProcessed(
 	request *awaitProcessedRequest,
 ) (*awaitProcessedResponse, error) {
 	if client.publishedID == "" || request.EventID != client.publishedID {
-		return &awaitProcessedResponse{State: "missing"}, statusError{
-			code:    statusFailed,
-			message: "event is not published",
-		}
+		return &awaitProcessedResponse{State: "missing"}, errors.New("event is not published")
 	}
 
 	client.awaitAttempt++
 	if client.awaitAttempt < awaitProcessedSuccessAttempt {
-		return &awaitProcessedResponse{State: customStatePending}, statusError{
-			code:    statusFailed,
-			message: "event is not processed yet",
-		}
+		return &awaitProcessedResponse{State: customStatePending}, errors.New("event is not processed yet")
 	}
 
 	client.processed = true
@@ -122,7 +107,7 @@ func (client *echoClient) AwaitProcessed(
 }
 
 // VerifyState returns the final state validated in assert.
-func (client *echoClient) VerifyState(_ context.Context, _ *verifyStateRequest) (*verifyStateResponse, error) {
+func (client *echoClient) VerifyState(_ context.Context) (*verifyStateResponse, error) {
 	state := customStatePending
 	if client.processed {
 		state = customStateProcessed

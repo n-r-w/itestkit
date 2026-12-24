@@ -1,0 +1,42 @@
+{
+  "name": "live report captures entity metadata and normalized body",
+  "steps": [
+    // Step 1: call a loopback server and capture transport metadata alongside the normalized body.
+    {
+      "id": "download_report",
+      "kind": "action",
+      "handler": "CallLiveHTTP",
+      "request": {
+        "method": "GET",
+        "path": "/report.xlsx",
+        "wire": {},
+        "response_body": {
+          "type": "xlsx",
+          "sheet": "Report",
+          "header_row": 1
+        }
+      }
+    }
+  ],
+  "assert": {
+    "code": "OK",
+    "response_from_step": "download_report",
+    "response": {
+      "status": 200,
+      "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "wire": {
+        "content_encoding": "",
+        "transfer_encoding": [],
+        "content_length_matches": true,
+        "decoded_sha256": "e5ebc0f02ede7658f6f7c25993dce27330d39d2c7fce68a432e148af417e8614"
+      },
+      "body": {
+        "type": "xlsx",
+        "sheet": "Report",
+        "header_row": 1,
+        "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "byte_size": 10
+      }
+    }
+  }
+}

@@ -1,58 +1,12 @@
 package bookingcalendar
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
+	"encoding/json/jsontext"
 	"fmt"
-	"io"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
-
-// seedDataHandler binds the prepare step to booking state initialization.
-type seedDataHandler struct{}
-
-var _ itestkit.Handler[*bookingClient] = (*seedDataHandler)(nil)
-
-// DecodeRequest decodes prepare-step payload for initial booking records.
-func (seedDataHandler) DecodeRequest(raw json.RawMessage) (any, error) {
-	request := &seedDataRequest{Bookings: make([]seedBooking, 0)}
-	if err := decodeStrictJSON(raw, request); err != nil {
-		return nil, fmt.Errorf("decode SeedData request: %w", err)
-	}
-
-	return request, nil
-}
-
-// DecodeExpectedResponse decodes expected prepare-step response.
-func (seedDataHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
-	response := &seedDataResponse{StoredBookings: 0}
-	if len(raw) == 0 {
-		return response, nil
-	}
-	if err := decodeStrictJSON(raw, response); err != nil {
-		return nil, fmt.Errorf("decode SeedData response: %w", err)
-	}
-
-	return response, nil
-}
-
-// Invoke initializes booking state for the current case.
-func (seedDataHandler) Invoke(ctx context.Context, client *bookingClient, request any) (any, error) {
-	typedRequest, ok := request.(*seedDataRequest)
-	if !ok {
-		return nil, fmt.Errorf("SeedData received invalid request type: %T", request)
-	}
-
-	return client.SeedData(ctx, typedRequest)
-}
-
-// NormalizeResponse returns the response unchanged for stable fixture comparison.
-func (seedDataHandler) NormalizeResponse(response any) (any, error) {
-	return response, nil
-}
 
 // planExternalQuoteHandler binds the prepare step to external pricing expectations.
 type planExternalQuoteHandler struct{}
@@ -60,7 +14,7 @@ type planExternalQuoteHandler struct{}
 var _ itestkit.Handler[*bookingClient] = (*planExternalQuoteHandler)(nil)
 
 // DecodeRequest decodes expected outbound payload and stubbed response.
-func (planExternalQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (planExternalQuoteHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &planExternalQuoteRequest{
 		ExpectedRequest: externalQuoteRequest{
 			HotelID:      "",
@@ -70,7 +24,7 @@ func (planExternalQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error) 
 		},
 		StubResponse: externalQuoteResponse{RateID: "", ExpiresAt: ""},
 	}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalQuote request: %w", err)
 	}
 
@@ -78,12 +32,12 @@ func (planExternalQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error) 
 }
 
 // DecodeExpectedResponse decodes the planning confirmation for the prepare step.
-func (planExternalQuoteHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (planExternalQuoteHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &planExternalQuoteResponse{Planned: false}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalQuote response: %w", err)
 	}
 
@@ -111,9 +65,9 @@ type createBookingQuoteHandler struct{}
 var _ itestkit.Handler[*bookingClient] = (*createBookingQuoteHandler)(nil)
 
 // DecodeRequest decodes action-step input for CreateBookingQuote.
-func (createBookingQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (createBookingQuoteHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &createBookingQuoteRequest{BookingID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode CreateBookingQuote request: %w", err)
 	}
 
@@ -121,7 +75,7 @@ func (createBookingQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error)
 }
 
 // DecodeExpectedResponse decodes expected action response for assert.response.
-func (createBookingQuoteHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (createBookingQuoteHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &createBookingQuoteResponse{
 		BookingID:        "",
 		HotelID:          "",
@@ -135,7 +89,7 @@ func (createBookingQuoteHandler) DecodeExpectedResponse(raw json.RawMessage) (an
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode CreateBookingQuote response: %w", err)
 	}
 
@@ -163,9 +117,9 @@ type verifyExternalQuoteHandler struct{}
 var _ itestkit.Handler[*bookingClient] = (*verifyExternalQuoteHandler)(nil)
 
 // DecodeRequest decodes which booking should have triggered the external pricing request.
-func (verifyExternalQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (verifyExternalQuoteHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &verifyExternalQuoteRequest{BookingID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalQuote request: %w", err)
 	}
 
@@ -173,7 +127,7 @@ func (verifyExternalQuoteHandler) DecodeRequest(raw json.RawMessage) (any, error
 }
 
 // DecodeExpectedResponse decodes expected verify-step response.
-func (verifyExternalQuoteHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (verifyExternalQuoteHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &verifyExternalQuoteResponse{
 		Called:     false,
 		CallsCount: 0,
@@ -187,7 +141,7 @@ func (verifyExternalQuoteHandler) DecodeExpectedResponse(raw json.RawMessage) (a
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalQuote response: %w", err)
 	}
 
@@ -207,18 +161,4 @@ func (verifyExternalQuoteHandler) Invoke(ctx context.Context, client *bookingCli
 // NormalizeResponse returns verify response unchanged.
 func (verifyExternalQuoteHandler) NormalizeResponse(response any) (any, error) {
 	return response, nil
-}
-
-// decodeStrictJSON enforces strict parsing for request and response fixture payloads.
-func decodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
-	}
-
-	return nil
 }

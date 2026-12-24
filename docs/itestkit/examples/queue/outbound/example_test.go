@@ -1,10 +1,12 @@
+//go:build integration
+
 package kafkaoutbound
 
 import (
 	"embed"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,16 +20,19 @@ func TestKafkaOutboundExample(t *testing.T) {
 	t.Parallel()
 
 	codec := outboundStatusCodec{}
-	cases, err := itestkit.LoadCases(casesFS, casesRootDir, newRegistry(), codec)
+	// Arrange: load the embedded scenarios into the handler registry.
+	registry, err := newRegistry()
+	require.NoError(t, err)
+	cases, err := itestkit.LoadCases(casesFS, casesRootDir, registry, itestkit.WithStatusCodec(codec))
 	require.NoError(t, err)
 
 	itests := outboundHarnessFactory{}
+	// Act and assert: execute each scenario and check its fixture expectations.
 	itestkit.RunCases(
 		t,
 		cases,
 		itests,
 		itests,
-		outboundErrorInspector{},
-		codec,
+		itestkit.WithErrorInspector(outboundErrorInspector{}),
 	)
 }

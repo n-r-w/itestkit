@@ -1,7 +1,7 @@
 package extapigrpcsync
 
 import (
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // newGRPCSyncRegistry builds handlers for prepare/action/verify steps.

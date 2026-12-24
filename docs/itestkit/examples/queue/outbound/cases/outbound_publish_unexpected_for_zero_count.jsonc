@@ -1,5 +1,5 @@
 {
-    // Negative scenario: with expected_count=0 any matching message must fail await step.
+    // A matching message violates the zero-count plan. Match the broker error, not retry exhaustion.
     "name": "kafka outbound fails when message appears for expected zero count",
     "steps": [
         {
@@ -32,6 +32,10 @@
             "kind": "await",
             "handler": "AwaitOutbound",
             "request": {},
+            "expect_error": {
+                "code": "ERROR",
+                "message_contains": "expected_count=0"
+            },
             "retry": {
                 "timeout_ms": 3000,
                 "interval_ms": 100,
@@ -44,9 +48,5 @@
             "handler": "CleanupBroker",
             "request": {}
         }
-    ],
-    "assert": {
-        "code": "ERROR",
-        "message_contains": "expected_count=0"
-    }
+    ]
 }

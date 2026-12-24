@@ -1,15 +1,13 @@
 package extapigrpcsync
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/grpc/health/grpc_health_v1"
 )
 
@@ -74,11 +72,11 @@ var _ itestkit.Handler[*grpcSyncHarness] = (*planExternalCheckHandler)(nil)
 // DecodeRequest decodes calls[] from a JSONC step.
 //
 // Why strict decode matters: fixture errors must fail at load time, not at runtime.
-func (planExternalCheckHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (planExternalCheckHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &planExternalCheckRequest{
 		Calls: make([]planExternalCheckCall, 0),
 	}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalCheck request: %w", err)
 	}
 
@@ -86,7 +84,7 @@ func (planExternalCheckHandler) DecodeRequest(raw json.RawMessage) (any, error) 
 }
 
 // DecodeExpectedResponse decodes expected prepare-step response.
-func (planExternalCheckHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (planExternalCheckHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &planExternalCheckResponse{
 		Planned: false,
 		Calls:   make([]planExternalCheckCall, 0),
@@ -94,7 +92,7 @@ func (planExternalCheckHandler) DecodeExpectedResponse(raw json.RawMessage) (any
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalCheck response: %w", err)
 	}
 
@@ -163,9 +161,9 @@ var _ itestkit.Handler[*grpcSyncHarness] = (*callAPIHandler)(nil)
 // DecodeRequest decodes input for an action API call.
 //
 // The action step should describe only API input, not mock-configuration details.
-func (callAPIHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (callAPIHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &callAPIRequest{Service: "", ServiceChain: make([]string, 0)}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode CallAPI request: %w", err)
 	}
 
@@ -173,9 +171,9 @@ func (callAPIHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected assert.response for the action step.
-func (callAPIHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (callAPIHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &normalizedCallAPIResponse{Status: ""}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode CallAPI response: %w", err)
 	}
 
@@ -223,12 +221,12 @@ var _ itestkit.Handler[*grpcSyncHarness] = (*verifyExternalCheckHandler)(nil)
 // DecodeRequest decodes expected_services and expected_calls for the verify step.
 //
 // expected_services allows explicit verification of outbound call order.
-func (verifyExternalCheckHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (verifyExternalCheckHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &verifyExternalCheckRequest{
 		ExpectedServices: make([]string, 0),
 		ExpectedCalls:    0,
 	}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalCheck request: %w", err)
 	}
 
@@ -236,7 +234,7 @@ func (verifyExternalCheckHandler) DecodeRequest(raw json.RawMessage) (any, error
 }
 
 // DecodeExpectedResponse decodes expected verify response.
-func (verifyExternalCheckHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (verifyExternalCheckHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &verifyExternalCheckResponse{
 		Called:     false,
 		CallsCount: 0,
@@ -245,7 +243,7 @@ func (verifyExternalCheckHandler) DecodeExpectedResponse(raw json.RawMessage) (a
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalCheck response: %w", err)
 	}
 
@@ -324,18 +322,4 @@ func normalizeServiceChain(request *callAPIRequest) ([]string, error) {
 	}
 
 	return []string{legacyService}, nil
-}
-
-// decodeStrictJSON enforces strict decoding of step.request and assert.response fields.
-func decodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
-	}
-
-	return nil
 }

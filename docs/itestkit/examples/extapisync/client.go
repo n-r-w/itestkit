@@ -1,3 +1,4 @@
+// Package extapisync tests an in-memory synchronous external API interaction.
 package extapisync
 
 import (
@@ -145,19 +146,13 @@ func (client *syncClient) PlanExternalCharge(
 func (client *syncClient) CreateOrder(_ context.Context, request *createOrderRequest) (*createOrderResponse, error) {
 	order, exists := client.orders[request.OrderID]
 	if !exists {
-		return nil, syncStatusError{
-			code:    syncStatusFailed,
-			message: fmt.Sprintf("order %q is not found", request.OrderID),
-		}
+		return nil, fmt.Errorf("order %q is not found", request.OrderID)
 	}
 
 	externalRequest := externalChargeRequest{OrderID: order.OrderID, Amount: order.Amount}
 	externalResponse, err := client.invokeExternalCharge(externalRequest)
 	if err != nil {
-		return nil, syncStatusError{
-			code:    syncStatusFailed,
-			message: fmt.Sprintf("external charge failed: %v", err),
-		}
+		return nil, fmt.Errorf("external charge failed: %w", err)
 	}
 
 	order.ExternalResult = externalResponse.Result
@@ -177,18 +172,12 @@ func (client *syncClient) VerifyExternalCharge(
 	request *verifyExternalChargeRequest,
 ) (*verifyExternalChargeResponse, error) {
 	if len(client.externalCall) == 0 {
-		return nil, syncStatusError{
-			code:    syncStatusFailed,
-			message: "external API was not called",
-		}
+		return nil, errors.New("external API was not called")
 	}
 
 	lastRequest := client.externalCall[len(client.externalCall)-1]
 	if lastRequest.OrderID != request.OrderID {
-		return nil, syncStatusError{
-			code:    syncStatusFailed,
-			message: fmt.Sprintf("unexpected external order id: got %q", lastRequest.OrderID),
-		}
+		return nil, fmt.Errorf("unexpected external order id: got %q", lastRequest.OrderID)
 	}
 
 	return &verifyExternalChargeResponse{

@@ -1,3 +1,4 @@
+// Package extapiasync tests an asynchronous external API interaction.
 package extapiasync
 
 import (
@@ -186,10 +187,7 @@ func (client *asyncClient) PlanExternalCharge(
 // SubmitOrder simulates an "our API" endpoint that queues the order for async processing.
 func (client *asyncClient) SubmitOrder(_ context.Context, request *submitOrderRequest) (*submitOrderResponse, error) {
 	if _, exists := client.orders[request.OrderID]; !exists {
-		return nil, asyncStatusError{
-			code:    asyncStatusFailed,
-			message: fmt.Sprintf("order %q is not found", request.OrderID),
-		}
+		return nil, fmt.Errorf("order %q is not found", request.OrderID)
 	}
 
 	client.enqueuePendingOrder(request.OrderID)
@@ -204,10 +202,7 @@ func (client *asyncClient) AwaitExternalSync(
 ) (*awaitExternalSyncResponse, error) {
 	order, exists := client.orders[request.OrderID]
 	if !exists {
-		return nil, asyncStatusError{
-			code:    asyncStatusFailed,
-			message: fmt.Sprintf("order %q is not found", request.OrderID),
-		}
+		return nil, fmt.Errorf("order %q is not found", request.OrderID)
 	}
 	if order.Processed {
 		return &awaitExternalSyncResponse{
@@ -218,39 +213,30 @@ func (client *asyncClient) AwaitExternalSync(
 	}
 	if !client.isPendingOrder(request.OrderID) {
 		return &awaitExternalSyncResponse{
-				OrderID:  request.OrderID,
-				State:    "missing",
-				Attempts: client.workerAttempts[request.OrderID],
-			}, asyncStatusError{
-				code:    asyncStatusFailed,
-				message: "order is not queued for processing",
-			}
+			OrderID:  request.OrderID,
+			State:    "missing",
+			Attempts: client.workerAttempts[request.OrderID],
+		}, errors.New("order is not queued for processing")
 	}
 
 	client.workerAttempts[request.OrderID]++
 	attempt := client.workerAttempts[request.OrderID]
 	if attempt < asyncProcessReadyAttempt {
 		return &awaitExternalSyncResponse{
-				OrderID:  request.OrderID,
-				State:    asyncOrderStatePending,
-				Attempts: attempt,
-			}, asyncStatusError{
-				code:    asyncStatusFailed,
-				message: "external sync is not completed yet",
-			}
+			OrderID:  request.OrderID,
+			State:    asyncOrderStatePending,
+			Attempts: attempt,
+		}, errors.New("external sync is not completed yet")
 	}
 
 	externalRequest := externalChargeRequest{OrderID: order.OrderID, Amount: order.Amount}
 	externalResponse, err := client.invokeExternalCharge(externalRequest)
 	if err != nil {
 		return &awaitExternalSyncResponse{
-				OrderID:  request.OrderID,
-				State:    asyncOrderStatePending,
-				Attempts: attempt,
-			}, asyncStatusError{
-				code:    asyncStatusFailed,
-				message: fmt.Sprintf("external charge failed: %v", err),
-			}
+			OrderID:  request.OrderID,
+			State:    asyncOrderStatePending,
+			Attempts: attempt,
+		}, fmt.Errorf("external charge failed: %w", err)
 	}
 
 	order.Processed = true
@@ -272,18 +258,12 @@ func (client *asyncClient) VerifyExternalCharge(
 	request *verifyExternalChargeRequest,
 ) (*verifyExternalChargeResponse, error) {
 	if len(client.externalCalls) == 0 {
-		return nil, asyncStatusError{
-			code:    asyncStatusFailed,
-			message: "external API was not called",
-		}
+		return nil, errors.New("external API was not called")
 	}
 
 	lastRequest := client.externalCalls[len(client.externalCalls)-1]
 	if lastRequest.OrderID != request.OrderID {
-		return nil, asyncStatusError{
-			code:    asyncStatusFailed,
-			message: fmt.Sprintf("unexpected external order id: got %q", lastRequest.OrderID),
-		}
+		return nil, fmt.Errorf("unexpected external order id: got %q", lastRequest.OrderID)
 	}
 
 	return &verifyExternalChargeResponse{
@@ -297,10 +277,7 @@ func (client *asyncClient) VerifyExternalCharge(
 func (client *asyncClient) GetOrder(_ context.Context, request *getOrderRequest) (*getOrderResponse, error) {
 	order, exists := client.orders[request.OrderID]
 	if !exists {
-		return nil, asyncStatusError{
-			code:    asyncStatusFailed,
-			message: fmt.Sprintf("order %q is not found", request.OrderID),
-		}
+		return nil, fmt.Errorf("order %q is not found", request.OrderID)
 	}
 
 	return &getOrderResponse{

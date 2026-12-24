@@ -1,16 +1,21 @@
 package bookingcalendar
 
 import (
+	"context"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	"github.com/n-r-w/itestkit/testcalendar"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/testcalendar"
 )
 
 // newRegistry builds the handler set used by the calendar example.
 func newRegistry() itestkit.MapRegistry[*bookingClient] {
 	return itestkit.NewMapRegistry(map[string]itestkit.Handler[*bookingClient]{
-		"SeedData":            seedDataHandler{},
+		"SeedData": itestkit.JSONHandler(func(
+			ctx context.Context, client *bookingClient, request seedDataRequest,
+		) (*seedDataResponse, error) {
+			return client.SeedData(ctx, &request)
+		}),
 		"PlanExternalQuote":   planExternalQuoteHandler{},
 		"CreateBookingQuote":  createBookingQuoteHandler{},
 		"VerifyExternalQuote": verifyExternalQuoteHandler{},
@@ -21,19 +26,8 @@ func newRegistry() itestkit.MapRegistry[*bookingClient] {
 type harnessFactory struct{}
 
 var (
-	_ itestkit.SuiteLifecycle[struct{}]                          = (*harnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, *bookingClient] = (*harnessFactory)(nil)
 )
-
-// SetupSuite prepares suite context; this example needs no shared resources.
-func (harnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources; this example has nothing to clean up.
-func (harnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
 
 // NewCaseHarness creates a case-level harness from the suite context.
 func (harnessFactory) NewCaseHarness(_ *testing.T, _ struct{}) *bookingClient {

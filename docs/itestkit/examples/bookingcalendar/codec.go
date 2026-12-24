@@ -6,19 +6,16 @@ import (
 	"fmt"
 )
 
-// bookingStatusCode defines the minimal status set used by the example.
-type bookingStatusCode string
-
 const (
 	// bookingStatusOK means successful case completion.
-	bookingStatusOK bookingStatusCode = "OK"
+	bookingStatusOK string = "OK"
 	// bookingStatusFailed means that a step returned an execution error.
-	bookingStatusFailed bookingStatusCode = "ERROR"
+	bookingStatusFailed string = "ERROR"
 )
 
 // bookingStatusError links an execution error to the example status model.
 type bookingStatusError struct {
-	code    bookingStatusCode
+	code    string
 	message string
 }
 
@@ -39,11 +36,11 @@ func (err bookingStatusError) Error() string {
 type bookingStatusCodec struct{}
 
 // Parse validates supported status codes used by the example fixtures.
-func (bookingStatusCodec) Parse(raw string) (bookingStatusCode, error) {
+func (bookingStatusCodec) Parse(raw string) (string, error) {
 	switch raw {
-	case string(bookingStatusOK):
+	case bookingStatusOK:
 		return bookingStatusOK, nil
-	case string(bookingStatusFailed):
+	case bookingStatusFailed:
 		return bookingStatusFailed, nil
 	default:
 		return "", fmt.Errorf("unsupported status code: %q", raw)
@@ -51,7 +48,7 @@ func (bookingStatusCodec) Parse(raw string) (bookingStatusCode, error) {
 }
 
 // Success returns the status that means successful scenario execution.
-func (bookingStatusCodec) Success() bookingStatusCode {
+func (bookingStatusCodec) Success() string {
 	return bookingStatusOK
 }
 
@@ -59,7 +56,7 @@ func (bookingStatusCodec) Success() bookingStatusCode {
 type bookingErrorInspector struct{}
 
 // FromError returns details only for errors produced by the example client.
-func (bookingErrorInspector) FromError(err error) (bookingStatusCode, string, bool) {
+func (bookingErrorInspector) FromError(err error) (code, message string, ok bool) {
 	var statusErr bookingStatusError
 	if !errors.As(err, &statusErr) {
 		return "", "", false

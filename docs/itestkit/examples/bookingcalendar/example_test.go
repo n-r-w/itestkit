@@ -4,8 +4,8 @@ import (
 	"embed"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	"github.com/n-r-w/itestkit/testcalendar"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/testcalendar"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,16 +20,17 @@ func TestBookingCalendarExample(t *testing.T) {
 
 	codec := bookingStatusCodec{}
 	calendar := testcalendar.New()
-	cases, err := itestkit.LoadCases(calendar.WrapSource(casesFS), casesRootDir, newRegistry(), codec)
+	// Arrange: load the embedded scenarios into the handler registry.
+	cases, err := itestkit.LoadCases(calendar.WrapSource(casesFS), casesRootDir, newRegistry(), itestkit.WithStatusCodec(codec))
 	require.NoError(t, err)
 
 	itests := harnessFactory{}
+	// Act and assert: execute each scenario and check its fixture expectations.
 	itestkit.RunCases(
 		t,
 		cases,
+		itestkit.NoopLifecycle(),
 		itests,
-		itests,
-		bookingErrorInspector{},
-		codec,
+		itestkit.WithErrorInspector(bookingErrorInspector{}),
 	)
 }

@@ -3,7 +3,7 @@ package httpmockexample
 import (
 	"testing"
 
-	itestkithttpmock "github.com/n-r-w/itestkit/httpmock"
+	itestkithttpmock "github.com/n-r-w/itestkit/v2/httpmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

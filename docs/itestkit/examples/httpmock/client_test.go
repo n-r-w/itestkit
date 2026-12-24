@@ -3,7 +3,8 @@ package httpmockexample
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -69,11 +70,11 @@ func (client *orderClient) CreateOrder(ctx context.Context, request createOrderR
 		if closeErr := response.Body.Close(); closeErr != nil {
 			return createOrderResponse{}, fmt.Errorf("close charge response: %w", closeErr)
 		}
-		return createOrderResponse{}, statusError{code: statusFailed, message: "charge endpoint returned error"}
+		return createOrderResponse{}, errors.New("charge endpoint returned error")
 	}
 
 	var charge chargeResponse
-	decodeErr := json.NewDecoder(response.Body).Decode(&charge)
+	decodeErr := json.UnmarshalRead(response.Body, &charge)
 	if closeErr := response.Body.Close(); closeErr != nil {
 		return createOrderResponse{}, fmt.Errorf("close charge response: %w", closeErr)
 	}

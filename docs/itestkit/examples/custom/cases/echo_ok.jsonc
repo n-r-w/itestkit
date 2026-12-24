@@ -1,4 +1,5 @@
 {
+  // Assert an intermediate echo and interpolate it inside the next message.
   "name": "echo with prefix",
   "steps": [
     {
@@ -15,14 +16,21 @@
       "handler": "Echo",
       "request": {
         "message": "world"
-      }
+      },
+      "expect": { "message": { "$contains": "hello world" } }
+    },
+    {
+      "id": "echo-again",
+      "kind": "action",
+      "handler": "Echo",
+      "request": { "message": "previous=[{{steps.action-echo.response.message}}]" }
     }
   ],
   "assert": {
     "code": "OK",
-    "response_from_step": "action-echo",
+    "response_from_step": "echo-again",
     "response": {
-      "message": "hello world"
+      "message": { "$contains": "previous=[{{steps.action-echo.response.message}}]" }
     }
   }
 }

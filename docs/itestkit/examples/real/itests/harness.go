@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
 	"github.com/n-r-w/itestkit/docs/itestkit/examples/real/service"
-	itestkitbufconn "github.com/n-r-w/itestkit/grpc/bufconn"
+	itestkitbufconn "github.com/n-r-w/itestkit/grpc/v2/bufconn"
+	"github.com/n-r-w/itestkit/v2"
 	grpcpkg "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -181,27 +181,10 @@ func (server *externalHealthServer) Check(
 type harnessFactory struct{}
 
 var (
-	_ itestkit.HarnessFactory[*caseHarness]                    = (*harnessFactory)(nil)
-	_ itestkit.SuiteLifecycle[struct{}]                        = (*harnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, *caseHarness] = (*harnessFactory)(nil)
 )
 
-// New creates environment for one case.
-func (harnessFactory) New(t *testing.T) *caseHarness {
+// NewCaseHarness creates isolated state for one scenario.
+func (harnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *caseHarness {
 	return newCaseHarness(t)
-}
-
-// SetupSuite prepares suite context. This example does not need shared context.
-func (harnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources. There is nothing to release in this example.
-func (harnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
-
-// NewCaseHarness creates harness for a specific case.
-func (factory harnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *caseHarness {
-	return factory.New(t)
 }
