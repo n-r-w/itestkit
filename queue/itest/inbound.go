@@ -24,18 +24,10 @@ func (r *publishMessageRequest) UnmarshalJSON(raw []byte) error {
 	if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
 		return err
 	}
-	if err := validateTopic(request.Topic); err != nil {
+	if err := request.Validate(); err != nil {
 		return err
 	}
 	*r = publishMessageRequest(request)
-	return nil
-}
-
-// validateTopic requires a destination without imposing broker-specific naming rules.
-func validateTopic(topic string) error {
-	if topic == "" {
-		return errors.New("topic must be a non-empty string")
-	}
 	return nil
 }
 
@@ -56,7 +48,7 @@ func (r *publishBatchRequest) UnmarshalJSON(raw []byte) error {
 		return errors.New("records must be an array; use [] for an empty batch")
 	}
 	for i, record := range request.Records {
-		if err := validateTopic(record.Topic); err != nil {
+		if err := record.Validate(); err != nil {
 			return fmt.Errorf("records[%d]: %w", i, err)
 		}
 	}

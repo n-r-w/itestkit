@@ -26,11 +26,14 @@ func NewCallHandler[C any](options ...Option) CallHandler[C] {
 	return CallHandler[C]{config: newConfig(options)}
 }
 
-// DecodeRequest decodes a fixture request.
+// DecodeRequest decodes and validates a fixture before touching the harness.
 func (CallHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	req := new(Request)
 	if err := itestkit.DecodeStrictJSON(raw, req); err != nil {
 		return nil, fmt.Errorf("decode HTTP request: %w", err)
+	}
+	if err := req.validate(); err != nil {
+		return nil, err
 	}
 	return req, nil
 }
@@ -46,7 +49,7 @@ func (h CallHandler[C]) Invoke(ctx context.Context, harness C, value any) (any, 
 	if !ok || request == nil {
 		return nil, fmt.Errorf("CallHTTP received invalid request type: %T", value)
 	}
-	return h.config.call(ctx, harness, request, h.config.mode)
+	return h.config.call(ctx, harness, request, h.config.mode, nil)
 }
 
 // NormalizeResponse projects the response to a comparison tree.
@@ -55,12 +58,10 @@ func (CallHandler[C]) NormalizeResponse(response any) (any, error) {
 }
 
 // call executes the shared HTTP pipeline and returns captured metadata and body.
-func (c config) call(ctx context.Context, harness any, spec *Request, mode transportMode) (_ *Response, err error) {
-	timeout, err := operationTimeout(spec.TimeoutMS, c.timeout)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (c config) call(
+	ctx context.Context, harness any, spec *Request, mode transportMode, stream *sseStream,
+) (_ *Response, err error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout(spec.TimeoutMS, c.timeout))
 	defer cancel()
 	target, err := c.resolveTransport(harness, mode, spec.Wire)
 	if err != nil {
@@ -70,6 +71,12 @@ func (c config) call(ctx context.Context, harness any, spec *Request, mode trans
 	req, jar, err := c.prepareRequest(ctx, harness, spec, target, "")
 	if err != nil {
 		return nil, err
+	}
+	// A wait's derived request context may not yet reflect a close during signing.
+	if stream != nil {
+		if closed := stream.ctx.Err(); closed != nil {
+			return nil, closed
+		}
 	}
 	resp, err := target.execute(req)
 	if err != nil {

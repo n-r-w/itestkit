@@ -22,8 +22,8 @@ type statement struct {
 type statementFields struct {
 	// SQL is the statement to execute.
 	SQL string `json:"sql"`
-	// Args holds positional JSON values without rounding numeric tokens.
-	Args []jsontext.Value `json:"args"`
+	// Args preserves the difference between an omitted list and explicit null.
+	Args jsontext.Value `json:"args"`
 }
 
 // prepare validates fixture input before a database can be acquired.
@@ -31,7 +31,16 @@ func (f statementFields) prepare() (statement, error) {
 	if strings.TrimSpace(f.SQL) == "" {
 		return statement{}, errors.New("sql must be a non-blank string")
 	}
-	args, err := convertArgs(f.Args)
+	var rawArgs []jsontext.Value
+	if len(f.Args) > 0 {
+		if f.Args.Kind() != jsontext.KindBeginArray {
+			return statement{}, errors.New("args must be an array")
+		}
+		if err := itestkit.DecodeStrictJSON(f.Args, &rawArgs); err != nil {
+			return statement{}, fmt.Errorf("decode args: %w", err)
+		}
+	}
+	args, err := convertArgs(rawArgs)
 	if err != nil {
 		return statement{}, err
 	}

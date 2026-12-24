@@ -2,6 +2,7 @@ package httpkit
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,6 +37,29 @@ type openSSERequest struct {
 	TimeoutMS int `json:"timeout_ms"`
 }
 
+// UnmarshalJSON validates the stream name, nested HTTP request and handshake budget.
+func (r *openSSERequest) UnmarshalJSON(raw []byte) error {
+	type fixture openSSERequest
+	var spec fixture
+	if err := itestkit.DecodeStrictJSON(jsontext.Value(raw), &spec); err != nil {
+		return err
+	}
+	if err := validateStreamName(spec.Name); err != nil {
+		return err
+	}
+	if spec.Request == nil {
+		return errors.New("OpenSSE request is required")
+	}
+	if err := spec.Request.validate(); err != nil {
+		return err
+	}
+	if err := validateTimeout(spec.TimeoutMS); err != nil {
+		return err
+	}
+	*r = openSSERequest(spec)
+	return nil
+}
+
 // streamResult identifies the stream affected by an operation.
 type streamResult struct {
 	// Name is the case-local stream name.
@@ -48,17 +72,7 @@ func (c config) openSSE(ctx context.Context, harness any, spec openSSERequest) (
 	if err != nil {
 		return result, err
 	}
-	if spec.Request == nil {
-		return result, errors.New("OpenSSE request is required")
-	}
-	timeout, err := operationTimeout(spec.Request.TimeoutMS, c.timeout)
-	if err != nil {
-		return result, err
-	}
-	timeout, err = operationTimeout(spec.TimeoutMS, timeout)
-	if err != nil {
-		return result, err
-	}
+	timeout := operationTimeout(spec.TimeoutMS, operationTimeout(spec.Request.TimeoutMS, c.timeout))
 	ctx, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	stream, err := streams.reserve(spec.Name)

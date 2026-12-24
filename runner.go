@@ -31,21 +31,8 @@ const (
 	diffActualFileName = "actual"
 )
 
-// RunCasesOption configures the behavior of RunCases.
-type RunCasesOption func(*runCasesConfig)
-
 // harnessFactory creates the harness used by a case subtest.
 type harnessFactory[C any] interface{ New(*testing.T) C }
-
-// WithErrorInspector supplies the invocation error classifier.
-func WithErrorInspector(inspector ErrorInspector) RunCasesOption {
-	return func(cfg *runCasesConfig) { cfg.inspector = inspector }
-}
-
-// WithCaseSkip asks a predicate whether to skip a case before its harness is made.
-func WithCaseSkip(predicate func(CaseInfo) (skip bool, reason string)) RunCasesOption {
-	return func(cfg *runCasesConfig) { cfg.skip = predicate }
-}
 
 // suiteHarnessFactory associates a suite context with a case-level harness factory.
 type suiteHarnessFactory[SC any, C any] struct {
@@ -78,6 +65,9 @@ func NewParallelismLimiter(limit int) *ParallelismLimiter {
 func (limiter *ParallelismLimiter) Limit() int {
 	return limiter.limit
 }
+
+// RunCasesOption configures the behavior of RunCases.
+type RunCasesOption func(*runCasesConfig)
 
 // runCasesConfig stores parameters for running cases.
 type runCasesConfig struct {
@@ -136,6 +126,16 @@ func applyRunCasesOptions(options []RunCasesOption) runCasesConfig {
 	}
 
 	return config
+}
+
+// WithErrorInspector supplies the invocation error classifier.
+func WithErrorInspector(inspector ErrorInspector) RunCasesOption {
+	return func(cfg *runCasesConfig) { cfg.inspector = inspector }
+}
+
+// WithCaseSkip asks a predicate whether to skip a case before its harness is made.
+func WithCaseSkip(predicate func(CaseInfo) (skip bool, reason string)) RunCasesOption {
+	return func(cfg *runCasesConfig) { cfg.skip = predicate }
 }
 
 // WithContinueOnFailure disables fail-fast and runs all cases to completion.

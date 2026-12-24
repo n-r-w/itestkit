@@ -37,11 +37,16 @@ func NewSSEStreams(t *testing.T) *SSEStreams {
 	return streams
 }
 
-// reserve claims a name before any handshake I/O.
-func (s *SSEStreams) reserve(name string) (*sseStream, error) {
+// validateStreamName rejects blank selectors without changing case-local names.
+func validateStreamName(name string) error {
 	if strings.TrimSpace(name) == "" {
-		return nil, errors.New("SSE stream name is required")
+		return errors.New("SSE stream name is required")
 	}
+	return nil
+}
+
+// reserve claims a decoded name before any handshake I/O.
+func (s *SSEStreams) reserve(name string) (*sseStream, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.lifetime.Err(); err != nil {

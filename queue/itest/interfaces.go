@@ -6,6 +6,8 @@ package itest
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"strings"
 
 	"github.com/n-r-w/itestkit/v2/queue/probe"
 )
@@ -30,6 +32,17 @@ type PublishRequest struct {
 	Payload jsontext.Value `json:"payload,omitzero"`
 	// RawPayload stores a literal message body instead of JSON.
 	RawPayload *string `json:"raw_payload,omitzero"`
+}
+
+// Validate checks the broker-neutral publication contract.
+func (r PublishRequest) Validate() error {
+	if strings.TrimSpace(r.Topic) == "" {
+		return errors.New("topic must be a non-empty string")
+	}
+	if len(r.Payload) > 0 && r.RawPayload != nil {
+		return errors.New("payload and raw_payload are mutually exclusive")
+	}
+	return nil
 }
 
 // PublishResult identifies the published record without requiring broker-specific positions.

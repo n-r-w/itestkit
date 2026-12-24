@@ -5,22 +5,20 @@ import (
 	"database/sql/driver"
 	"encoding/json/jsontext"
 	"math"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/n-r-w/itestkit/v2"
 	"github.com/n-r-w/itestkit/v2/sqlcheck"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // runHandler invokes a registered preset without changing its raw response.
 func runHandler[C any](t *testing.T, name string, harness C, raw string) (itestkit.Handler[C], any, error) {
 	t.Helper()
 	h, err := sqlcheck.NewRegistry[C]().Resolve(name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	req, err := h.DecodeRequest(jsontext.Value(raw))
 	if err != nil {
 		return h, nil, err
@@ -33,16 +31,10 @@ func runHandler[C any](t *testing.T, name string, harness C, raw string) (itestk
 func checkResponse[C any](t *testing.T, h itestkit.Handler[C], response any, want string) {
 	t.Helper()
 	got, err := h.NormalizeResponse(response)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	expected, err := h.DecodeExpectedResponse(jsontext.Value(want))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := itestkit.MatchExpectedJSON(expected, got, itestkit.MatchModeExact); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, itestkit.MatchExpectedJSON(expected, got, itestkit.MatchModeExact))
 }
 
 // TestExecSQL binds lossless positional types and reports supported counts, including true zero.
@@ -72,17 +64,12 @@ func TestExecSQL(t *testing.T) {
 				`{"sql":"fixture statement","args":[9007199254740993,1.25,2.5e-2,true,"Ada",null,9007199254740993e0,-9223372036854775808]}`)
 
 			// Assert
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			want := []driver.Value{int64(9007199254740993), 1.25, 0.025, true, "Ada", nil, int64(9007199254740993), int64(math.MinInt64)}
-			if statement != "fixture statement" || len(bound) != len(want) {
-				t.Fatalf("executed %q with %#v", statement, bound)
-			}
+			assert.Equal(t, "fixture statement", statement)
+			require.Len(t, bound, len(want))
 			for i, arg := range bound {
-				if arg.Ordinal != i+1 || arg.Name != "" || arg.Value != want[i] {
-					t.Errorf("arg[%d] = %#v (%T), want %v (%T)", i, arg, arg.Value, want[i], want[i])
-				}
+				assert.Equal(t, driver.NamedValue{Name: "", Ordinal: i + 1, Value: want[i]}, arg)
 			}
 			checkResponse(t, h, out, tc.want)
 		})
@@ -96,6 +83,8 @@ func TestInvalidRequests(t *testing.T) {
 		{name: "missing SQL", handler: "ExecSQL", raw: `{}`, diagnostic: "sql"},
 		{name: "null SQL", handler: "QuerySQL", raw: `{"sql":null}`, diagnostic: "sql"},
 		{name: "blank SQL", handler: "ExecSQL", raw: `{"sql":" \t"}`, diagnostic: "sql"},
+		{name: "null exec args", handler: "ExecSQL", raw: `{"sql":"x","args":null}`, diagnostic: "args"},
+		{name: "null query args", handler: "QuerySQL", raw: `{"sql":"x","args":null}`, diagnostic: "args"},
 		{name: "object arg", handler: "ExecSQL", raw: `{"sql":"x","args":[{}]}`, diagnostic: "args[0]"},
 		{name: "array arg", handler: "QuerySQL", raw: `{"sql":"x","args":[[]]}`, diagnostic: "args[0]"},
 		{name: "integer overflow", handler: "ExecSQL", raw: `{"sql":"x","args":[9223372036854775808]}`, diagnostic: "args[0]"},
@@ -112,16 +101,56 @@ func TestInvalidRequests(t *testing.T) {
 			t.Parallel()
 			// Arrange
 			h, err := sqlcheck.NewRegistry[sqlcheck.StaticDB]().Resolve(tc.handler)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 
 			// Act
 			_, err = h.DecodeRequest(jsontext.Value(tc.raw))
 
 			// Assert
-			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
-				t.Fatalf("expected decode diagnostic for %q, err=%v", tc.diagnostic, err)
+			require.ErrorContains(t, err, tc.diagnostic)
+		})
+	}
+}
+
+// TestSQLArgumentLists binds omitted and empty arrays as zero arguments and preserves null elements.
+func TestSQLArgumentLists(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, field string
+		want        []driver.NamedValue
+	}{
+		{name: "omitted", field: "", want: nil},
+		{name: "empty", field: `,"args":[]`, want: nil},
+		{name: "null element", field: `,"args":[null]`, want: []driver.NamedValue{{Name: "", Ordinal: 1, Value: nil}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			var execArgs, queryArgs []driver.NamedValue
+			h := openHarness(t, &scriptedConn{
+				exec: func(_ context.Context, _ string, args []driver.NamedValue) (driver.Result, error) {
+					execArgs = args
+					return driver.RowsAffected(0), nil
+				},
+				query: func(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
+					queryArgs = args
+					return &resultRows{columns: []string{"x"}, data: nil, nextErr: nil, close: nil}, nil
+				},
+			})
+
+			// Act
+			fixture := `{"sql":"fixture statement"` + tc.field + `}`
+			_, _, execErr := runHandler(t, "ExecSQL", h, fixture)
+			_, _, queryErr := runHandler(t, "QuerySQL", h, fixture)
+
+			// Assert
+			require.NoError(t, execErr)
+			require.NoError(t, queryErr)
+			assert.Len(t, execArgs, len(tc.want))
+			assert.Len(t, queryArgs, len(tc.want))
+			if len(tc.want) != 0 {
+				assert.Equal(t, tc.want, execArgs)
+				assert.Equal(t, tc.want, queryArgs)
 			}
 		})
 	}
@@ -167,28 +196,19 @@ func TestQuerySQL(t *testing.T) {
 			h, out, err := runHandler(t, "QuerySQL", harness, request+tc.format+"}")
 
 			// Assert
-			if !reflect.DeepEqual(bound, []driver.NamedValue{{Name: "", Ordinal: 1, Value: int64(9007199254740993)}}) {
-				t.Errorf("query bound %#v", bound)
-			}
+			assert.Equal(t, []driver.NamedValue{{Name: "", Ordinal: 1, Value: int64(9007199254740993)}}, bound)
 			if tc.wantDiagnostic != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantDiagnostic) {
-					t.Fatalf("wanted error advising %q, got %v", tc.wantDiagnostic, err)
-				}
+				require.ErrorContains(t, err, tc.wantDiagnostic)
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			checkResponse(t, h, out, tc.want)
 			if tc.name == "default rows" {
 				normalized, normalizeErr := h.NormalizeResponse(out)
-				if normalizeErr != nil {
-					t.Fatal(normalizeErr)
-				}
+				require.NoError(t, normalizeErr)
 				row := normalized.(map[string]any)["rows"].([]any)[0].(map[string]any)
-				if row["id"] != itestkit.JSONNumber("9007199254740993") || row["float"] != itestkit.JSONNumber("1.25") {
-					t.Errorf("expected lossless numeric tokens, got %#v", row)
-				}
+				assert.Equal(t, itestkit.JSONNumber("9007199254740993"), row["id"])
+				assert.Equal(t, itestkit.JSONNumber("1.25"), row["float"])
 			}
 		})
 	}

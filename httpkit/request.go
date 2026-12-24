@@ -106,6 +106,33 @@ type Request struct {
 	Wire *WireConfig `json:"wire"`
 }
 
+// validate checks fixture inputs without consulting any harness or running generators.
+func (r Request) validate() error {
+	if err := r.validateRequestSources(); err != nil {
+		return err
+	}
+	// Use a stand-in origin so leading slashes are interpreted as path data.
+	base := new(url.URL)
+	base.Scheme, base.Host = httpScheme, "fixture.invalid"
+	if _, err := r.newHTTPRequest(context.Background(), base, nil); err != nil {
+		return err
+	}
+	if err := validateTimeout(r.TimeoutMS); err != nil {
+		return err
+	}
+	if err := r.validateHeaders(); err != nil {
+		return err
+	}
+	if r.RawBodyBase64 != nil {
+		_, err := decodeBodyBase64(*r.RawBodyBase64)
+		return err
+	}
+	if r.Multipart != nil {
+		return r.Multipart.validate()
+	}
+	return nil
+}
+
 // validateRequestSources rejects ambiguous fixture input before assembly.
 func (r Request) validateRequestSources() error {
 	if r.Query != nil && r.RawQuery != nil {
@@ -200,36 +227,40 @@ func writeLiteralPath(out *strings.Builder, literal string) error {
 	return nil
 }
 
-// prepareRequest builds one replayable request using the same pipeline for HTTP and SSE.
-func (c config) prepareRequest(
-	ctx context.Context, harness any, spec *Request, target transport, defaultAccept string,
-) (*http.Request, *CookieJar, error) {
-	if err := spec.validateRequestSources(); err != nil {
-		return nil, nil, err
-	}
-	endpoint, err := spec.buildURL(target.base)
+// newHTTPRequest uses the standard request parser for both fixture validation and assembly.
+func (r Request) newHTTPRequest(ctx context.Context, base *url.URL, body []byte) (*http.Request, error) {
+	endpoint, err := r.buildURL(base)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	body, contentType, err := c.buildBody(ctx, spec)
-	if err != nil {
-		return nil, nil, err
-	}
-	method := strings.TrimSpace(spec.Method)
+	method := strings.TrimSpace(r.Method)
 	if method == "" {
-		return nil, nil, errors.New("method is required")
+		return nil, errors.New("method is required")
 	}
 	// A raw query can contain a literal '#'; parsing it as part of a URL would discard the suffix.
 	rawQuery := endpoint.RawQuery
 	endpoint.RawQuery = ""
 	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
-		return nil, nil, fmt.Errorf("build HTTP request: %w", err)
+		return nil, fmt.Errorf("build HTTP request: %w", err)
 	}
 	req.URL.RawQuery = rawQuery
-	if headerErr := c.applyHeaders(req, spec, contentType, defaultAccept); headerErr != nil {
-		return nil, nil, headerErr
+	return req, nil
+}
+
+// prepareRequest assembles a replayable request and applies harness-dependent options.
+func (c config) prepareRequest(
+	ctx context.Context, harness any, spec *Request, target transport, defaultAccept string,
+) (*http.Request, *CookieJar, error) {
+	body, contentType, err := c.buildBody(ctx, spec)
+	if err != nil {
+		return nil, nil, err
 	}
+	req, err := spec.newHTTPRequest(ctx, target.base, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.applyHeaders(req, spec, contentType, defaultAccept)
 	jar, err := applyRequestCookies(harness, target.client, req, spec)
 	if err != nil {
 		return nil, nil, err
@@ -246,11 +277,8 @@ func (c config) buildBody(ctx context.Context, r *Request) (body []byte, content
 	case r.RawBody != nil:
 		return []byte(*r.RawBody), "", nil
 	case r.RawBodyBase64 != nil:
-		value, decodeErr := base64.StdEncoding.DecodeString(*r.RawBodyBase64)
-		if decodeErr != nil {
-			return nil, "", fmt.Errorf("decode raw_body_base64: %w", decodeErr)
-		}
-		return value, "", nil
+		value, decodeErr := decodeBodyBase64(*r.RawBodyBase64)
+		return value, "", decodeErr
 	case r.Multipart != nil:
 		return c.buildMultipart(ctx, r.Multipart)
 	default:
@@ -258,22 +286,41 @@ func (c config) buildBody(ctx context.Context, r *Request) (body []byte, content
 	}
 }
 
-// applyHeaders overlays fixture values and handles Host separately from Header.
-func (c config) applyHeaders(req *http.Request, r *Request, contentType, defaultAccept string) error {
-	for name, values := range c.headers {
-		req.Header[name] = append([]string(nil), values...)
+// decodeBodyBase64 checks and decodes the literal raw entity.
+func decodeBodyBase64(raw string) ([]byte, error) {
+	body, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode raw_body_base64: %w", err)
 	}
+	return body, nil
+}
+
+// validateHeaders rejects conflicting fixture-supplied headers before applying defaults.
+func (r Request) validateHeaders() error {
 	seen := make(map[string]bool, len(r.Headers))
-	for name, value := range r.Headers {
+	for name := range r.Headers {
 		name = http.CanonicalHeaderKey(name)
 		if seen[name] {
 			return fmt.Errorf("duplicate case-insensitive HTTP header %q", name)
 		}
 		seen[name] = true
-		req.Header.Set(name, value)
 	}
 	if seen["Host"] && r.Host != nil {
 		return errors.New("host conflicts with explicit Host header")
+	}
+	if r.CSRF != nil {
+		return r.CSRF.validate(seen)
+	}
+	return nil
+}
+
+// applyHeaders overlays decoded fixture values and handles Host separately from Header.
+func (c config) applyHeaders(req *http.Request, r *Request, contentType, defaultAccept string) {
+	for name, values := range c.headers {
+		req.Header[name] = append([]string(nil), values...)
+	}
+	for name, value := range r.Headers {
+		req.Header.Set(name, value)
 	}
 	if values := req.Header.Values("Host"); len(values) > 0 {
 		req.Host = values[0]
@@ -288,7 +335,6 @@ func (c config) applyHeaders(req *http.Request, r *Request, contentType, default
 	if defaultAccept != "" && req.Header.Values("Accept") == nil {
 		req.Header.Set("Accept", defaultAccept)
 	}
-	return nil
 }
 
 // sign dispatches to an explicitly enabled signer after all request metadata is complete.

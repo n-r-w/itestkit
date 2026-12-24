@@ -65,8 +65,10 @@ func loadResponseExpectation[C any](raw jsontext.Value, mode MatchMode, handler 
 
 // constructResponseExpectation supports cases assembled directly in Go.
 func constructResponseExpectation(response any, mode MatchMode) (*responseExpectation, error) {
-	// An exact user-defined Go response is decoded already. Recognize matchers only
-	// in the canonical projection, never in the case's observed outputs.
+	// Exact Go values are already decoded; only explicit JSON can author matchers.
+	if mode != MatchModePartial && !isExplicitJSONExpectation(response, 0) {
+		return &responseExpectation{value: response, form: expectedDecoded, decodedRootNull: false}, nil
+	}
 	tree, err := NormalizeJSONValue(response)
 	if err != nil {
 		return nil, err
@@ -79,6 +81,34 @@ func constructResponseExpectation(response any, mode MatchMode) (*responseExpect
 		return &responseExpectation{value: marked, form: expectedExpression, decodedRootNull: false}, nil
 	}
 	return &responseExpectation{value: response, form: expectedDecoded, decodedRootNull: false}, nil
+}
+
+// isExplicitJSONExpectation recognizes JSON syntax without asking opaque types to marshal.
+func isExplicitJSONExpectation(value any, depth int) bool {
+	// Bound traversal of potentially cyclic Go containers; the handler owns those values.
+	const maxDepth = 128
+	if depth > maxDepth {
+		return false
+	}
+	switch node := value.(type) {
+	case map[string]any:
+		for _, child := range node {
+			if !isExplicitJSONExpectation(child, depth+1) {
+				return false
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if !isExplicitJSONExpectation(child, depth+1) {
+				return false
+			}
+		}
+	case jsontext.Value, JSONNumber, nil, bool, string, int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr, float32, float64:
+	default:
+		return false
+	}
+	return true
 }
 
 // resolved binds a templated expectation and validates resolved matcher arguments.

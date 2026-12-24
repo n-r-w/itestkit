@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"reflect"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestQueryCleanup checks order and error identity across observable failure combinations.
@@ -66,19 +67,17 @@ func TestQueryCleanup(t *testing.T) {
 			if tc.query != nil {
 				wantOrder = []string{"acquire", "query", "release"}
 			}
-			if !reflect.DeepEqual(events, wantOrder) {
-				t.Errorf("events = %v, want %v", events, wantOrder)
-			}
+			assert.Equal(t, wantOrder, events)
 			for _, cause := range []error{tc.scan, tc.next, tc.close, tc.release, tc.query} {
-				if cause != nil && !errors.Is(err, cause) {
-					t.Errorf("error %v lost cause %v", err, cause)
+				if cause != nil {
+					require.ErrorIs(t, err, cause)
 				}
 			}
-			if tc.wantDiagnostic != "" && (err == nil || !strings.Contains(err.Error(), tc.wantDiagnostic)) {
-				t.Errorf("error %v lacks %q", err, tc.wantDiagnostic)
+			if tc.wantDiagnostic != "" {
+				require.ErrorContains(t, err, tc.wantDiagnostic)
 			}
-			if tc.name == "normal" && err != nil {
-				t.Errorf("unexpected error: %v", err)
+			if tc.name == "normal" {
+				assert.NoError(t, err)
 			}
 		})
 	}
@@ -107,10 +106,9 @@ func TestExecCleanup(t *testing.T) {
 	_, _, err := runHandler(t, "ExecSQL", h, `{"sql":"fixture statement"}`)
 
 	// Assert
-	if !reflect.DeepEqual(events, []string{"acquire", "exec", "release"}) ||
-		!errors.Is(err, execErr) || !errors.Is(err, releaseErr) {
-		t.Fatalf("events = %v, joined error = %v", events, err)
-	}
+	assert.Equal(t, []string{"acquire", "exec", "release"}, events)
+	require.ErrorIs(t, err, execErr)
+	require.ErrorIs(t, err, releaseErr)
 }
 
 // TestAcquireFailure verifies that neither SQL handler swallows an acquisition failure.
@@ -127,7 +125,6 @@ func TestAcquireFailure(t *testing.T) {
 	_, _, queryErr := runHandler(t, "QuerySQL", h, `{"sql":"fixture query"}`)
 
 	// Assert
-	if !errors.Is(execErr, acquireErr) || !errors.Is(queryErr, acquireErr) {
-		t.Errorf("missing acquisition cause: exec = %v; query = %v", execErr, queryErr)
-	}
+	require.ErrorIs(t, execErr, acquireErr)
+	require.ErrorIs(t, queryErr, acquireErr)
 }

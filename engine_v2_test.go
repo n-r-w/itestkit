@@ -450,6 +450,65 @@ func TestV2ExactNullIntent(t *testing.T) {
 	}
 }
 
+// TestV2ExactResponseSources keeps opaque direct expectations handler-owned and recognizes JSON matchers.
+func TestV2ExactResponseSources(t *testing.T) {
+	t.Parallel()
+	type opaqueResponse struct {
+		ID       string
+		Observer func()
+	}
+	type alternateView struct {
+		Marker bool `json:"$present"`
+	}
+	const fixture = `{"name":"exact sources","steps":[{"id":"actual","kind":"action","handler":"typed","request":{}}],` +
+		`"assert":{"code":"OK","response":{"id":"trace-1"}}}`
+	for _, source := range []string{"loaded", "opaque", "alternate JSON view", "matcher tree"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			handler := NewMockHandler[any](gomock.NewController(t))
+			actual := opaqueResponse{ID: "trace-1", Observer: func() {}}
+			handler.EXPECT().DecodeRequest(gomock.Any()).Return(nil, nil)
+			decode := handler.EXPECT().DecodeExpectedResponse(jsontext.Value(`{"id":"trace-1"}`)).Return(actual, nil)
+			if source == "matcher tree" {
+				decode.Times(2)
+			}
+			handler.EXPECT().Invoke(gomock.Any(), nil, nil).Return(actual, nil)
+			handler.EXPECT().NormalizeResponse(gomock.Any()).Times(2).DoAndReturn(func(value any) (any, error) {
+				switch typed := value.(type) {
+				case opaqueResponse:
+					return map[string]any{"id": typed.ID}, nil
+				case alternateView:
+					return map[string]any{"id": "trace-1"}, nil
+				default:
+					return nil, fmt.Errorf("unexpected typed response %T", value)
+				}
+			})
+			cases, err := LoadCases(v2Fixture(fixture), ".", NewMapRegistry(map[string]Handler[any]{"typed": handler}))
+			require.NoError(t, err)
+			if source != "loaded" {
+				var response any
+				switch source {
+				case "opaque":
+					response = actual
+				case "alternate JSON view":
+					response = alternateView{Marker: true}
+				case "matcher tree":
+					response = map[string]any{"id": map[string]any{"$matches": `^trace-\d+$`}}
+				}
+				cases[0].Assert = Assert{Code: cases[0].SuccessCode, Response: response,
+					MessageContains: "", ResponseFromStep: "", ResponseMode: MatchModeExact}
+			}
+
+			// Act
+			err = runCase(t.Context(), t, cases[0], newMockHarnessFactoryForV2(t), nil, defaultRunCasesConfig())
+
+			// Assert
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestV2InjectedMatcherLiteral rejects a mismatch which a promoted $present would accept.
 func TestV2InjectedMatcherLiteral(t *testing.T) {
 	t.Parallel()

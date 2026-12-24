@@ -125,6 +125,34 @@ func TestSSEHandshakeCanceledBeforeDispatch(t *testing.T) {
 	}
 }
 
+// TestWaitCanceledBeforeDispatch closes the bound stream while preparing a state request.
+func TestWaitCanceledBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	stateRequests := 0
+	h := transportHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/state" {
+			stateRequests++
+			return fixtureResponse(http.StatusOK, "text/plain", http.NoBody), nil
+		}
+		return fixtureResponse(http.StatusOK, eventStreamMediaType, http.NoBody), nil
+	})
+	reg, err := NewRegistry[*liveHarness](nil, WithAuthScheme("close", func(_ context.Context, h *liveHarness, _ *http.Request, _ []byte) error {
+		return h.streams.closeNamed("feed")
+	}))
+	require.NoError(t, err)
+	_, err = sseFixture(t.Context(), reg, h, OpenSSEHandlerName, openFixture)
+	require.NoError(t, err)
+
+	// Act
+	_, err = sseFixture(t.Context(), reg, h, WaitForHTTPStateHandlerName,
+		`{"stream":"feed","request":{"method":"POST","path":"/state","auth":"close"},"expect":{"status":200}}`)
+
+	// Assert
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, stateRequests)
+}
+
 // TestWaitStopsOnStreamClose checks that a blocked observation cannot outlive its stream generation.
 func TestWaitStopsOnStreamClose(t *testing.T) {
 	t.Parallel()

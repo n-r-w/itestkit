@@ -11,6 +11,7 @@ import (
 
 	"github.com/n-r-w/itestkit/v2"
 	"github.com/n-r-w/itestkit/v2/sqlcheck"
+	"github.com/stretchr/testify/require"
 )
 
 // sqlCases contains fixture-authored SQL and expectations for the core engine test.
@@ -23,9 +24,7 @@ func TestSQLCases(t *testing.T) {
 	t.Parallel()
 	// Arrange
 	cases, err := itestkit.LoadCases(sqlCases, "testdata/sql", sqlcheck.NewRegistry[sqlcheck.StaticDB]())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	// Act and assert: the core checks all fixture expectations.
 	itestkit.RunCases(t, cases, itestkit.NoopLifecycle(), sqlCaseFactory{})

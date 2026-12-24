@@ -23,6 +23,16 @@ type Multipart struct {
 	Files []MultipartFile `json:"files"`
 }
 
+// validate checks file specifications without running registered generators.
+func (m Multipart) validate() error {
+	for _, file := range m.Files {
+		if err := file.validate(); err != nil {
+			return fmt.Errorf("multipart file %q: %w", file.Filename, err)
+		}
+	}
+	return nil
+}
+
 // MultipartFile describes one upload with exactly one content source.
 type MultipartFile struct {
 	// Field is the form field name.
@@ -39,6 +49,51 @@ type MultipartFile struct {
 	Generator string `json:"generator"`
 	// Args is passed to the named generator.
 	Args jsontext.Value `json:"args"`
+}
+
+// validate checks the literal file metadata and source.
+func (f MultipartFile) validate() error {
+	if f.Field == "" || f.Filename == "" {
+		return errors.New("file field and filename are required")
+	}
+	sources := 0
+	if f.Text != nil {
+		sources++
+	}
+	if f.Base64 != nil {
+		sources++
+	}
+	if f.Generator != "" {
+		sources++
+	}
+	if sources != 1 {
+		return errors.New("exactly one of text, base64 or generator is required")
+	}
+	if err := validateMultipartMediaType(f.ContentType); err != nil {
+		return err
+	}
+	if f.Base64 != nil {
+		_, err := decodeFileBase64(*f.Base64)
+		return err
+	}
+	return nil
+}
+
+// validateMultipartMediaType rejects an injected MIME header line in literal or generated metadata.
+func validateMultipartMediaType(mediaType string) error {
+	if strings.ContainsAny(mediaType, "\r\n") {
+		return errors.New("multipart content type contains a line break")
+	}
+	return nil
+}
+
+// decodeFileBase64 checks and decodes a literal encoded part.
+func decodeFileBase64(raw string) ([]byte, error) {
+	content, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode file base64: %w", err)
+	}
+	return content, nil
 }
 
 // buildMultipart materializes the complete entity once so signing sees its final boundary.
@@ -61,24 +116,21 @@ func (c config) buildMultipart(ctx context.Context, spec *Multipart) (content []
 	return body.Bytes(), writer.FormDataContentType(), nil
 }
 
-// writeFile validates and writes one complete multipart file part.
+// writeFile writes one decoded file part, validating any generated media type.
 func (c config) writeFile(ctx context.Context, w *multipart.Writer, file MultipartFile) error {
-	if file.Field == "" || file.Filename == "" {
-		return errors.New("file field and filename are required")
-	}
 	content, generatedType, err := c.fileContents(ctx, file)
 	if err != nil {
 		return err
 	}
 	mediaType := file.ContentType
 	if mediaType == "" {
+		if typeErr := validateMultipartMediaType(generatedType); typeErr != nil {
+			return typeErr
+		}
 		mediaType = generatedType
 	}
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
-	}
-	if strings.ContainsAny(mediaType, "\r\n") {
-		return errors.New("multipart content type contains a line break")
 	}
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Type", mediaType)
@@ -95,24 +147,19 @@ func (c config) writeFile(ctx context.Context, w *multipart.Writer, file Multipa
 	return nil
 }
 
-// fileContents resolves exactly one fixture-selected content source.
+// fileContents materializes the single decoded content source.
 func (c config) fileContents(ctx context.Context, file MultipartFile) (content []byte, contentType string, err error) {
 	switch {
-	case file.Text != nil && file.Base64 == nil && file.Generator == "":
+	case file.Text != nil:
 		return []byte(*file.Text), "", nil
-	case file.Base64 != nil && file.Text == nil && file.Generator == "":
-		content, err = base64.StdEncoding.DecodeString(*file.Base64)
-		if err != nil {
-			return nil, "", fmt.Errorf("decode file base64: %w", err)
-		}
-		return content, "", nil
-	case file.Generator != "" && file.Text == nil && file.Base64 == nil:
+	case file.Base64 != nil:
+		content, err = decodeFileBase64(*file.Base64)
+		return content, "", err
+	default:
 		generator := c.generators[file.Generator]
 		if generator == nil {
 			return nil, "", fmt.Errorf("unknown multipart generator %q", file.Generator)
 		}
 		return generator(ctx, file.Args)
-	default:
-		return nil, "", errors.New("exactly one of text, base64 or generator is required")
 	}
 }

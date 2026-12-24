@@ -4,54 +4,76 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"strings"
+
+	"github.com/n-r-w/itestkit/v2"
 )
 
-// readSSERequest specifies how to consume events from an open stream.
+// readSSERequest contains a validated event selection and read policy.
 type readSSERequest struct {
-	// Name selects the case stream.
-	Name string `json:"name"`
-	// Count is the number of matching events to collect.
-	Count int `json:"count"`
-	// Event optionally selects an event type.
-	Event string `json:"event"`
-	// Match optionally requires a partial data match.
-	Match jsontext.Value `json:"match"`
-	// DataFormat selects JSON (default) or literal text.
-	DataFormat string `json:"data_format"`
-	// AllowEOF permits an early clean EOF.
-	AllowEOF bool `json:"allow_eof"`
-	// AllowTruncation permits an incomplete final frame to be discarded.
-	AllowTruncation bool `json:"allow_truncation"`
-	// TimeoutMS overrides the read deadline.
-	TimeoutMS int `json:"timeout_ms"`
+	// name selects the case stream.
+	name string
+	// filter selects events to collect.
+	filter eventFilter
+	// policy controls count and accepted termination.
+	policy readPolicy
+	// timeoutMS overrides the read deadline.
+	timeoutMS int
 }
 
-// readSSE validates the fixture and reads only matching events.
+// UnmarshalJSON validates the selection before the stream is looked up.
+func (r *readSSERequest) UnmarshalJSON(raw []byte) error {
+	var spec struct {
+		// Name selects the case stream.
+		Name string `json:"name"`
+		// Count is the number of matching events to collect.
+		Count int `json:"count"`
+		// Event optionally selects an event type.
+		Event string `json:"event"`
+		// Match optionally requires a partial data match.
+		Match jsontext.Value `json:"match"`
+		// DataFormat selects JSON or literal text.
+		DataFormat string `json:"data_format"`
+		// AllowEOF permits an early clean EOF.
+		AllowEOF bool `json:"allow_eof"`
+		// AllowTruncation permits discarding an incomplete frame.
+		AllowTruncation bool `json:"allow_truncation"`
+		// TimeoutMS overrides the read deadline.
+		TimeoutMS int `json:"timeout_ms"`
+	}
+	if err := itestkit.DecodeStrictJSON(jsontext.Value(raw), &spec); err != nil {
+		return err
+	}
+	if err := validateStreamName(spec.Name); err != nil {
+		return err
+	}
+	if spec.Count <= 0 {
+		return errors.New("SSE count must be positive")
+	}
+	if err := validateTimeout(spec.TimeoutMS); err != nil {
+		return err
+	}
+	filter, err := newEventFilter(spec.Event, spec.DataFormat, spec.Match)
+	if err != nil {
+		return err
+	}
+	*r = readSSERequest{name: spec.Name, filter: filter, timeoutMS: spec.TimeoutMS,
+		policy: readPolicy{count: spec.Count, allowEOF: spec.AllowEOF, allowTruncation: spec.AllowTruncation}}
+	return nil
+}
+
+// readSSE reads only matching events from the current stream instance.
 func (c config) readSSE(ctx context.Context, harness any, spec readSSERequest) ([]SSEEvent, error) {
 	streams, err := c.resolveStreams(harness)
 	if err != nil {
 		return nil, err
 	}
-	if spec.Count <= 0 {
-		return nil, errors.New("SSE count must be positive")
-	}
-	timeout, err := operationTimeout(spec.TimeoutMS, c.timeout)
+	stream, err := streams.get(spec.name)
 	if err != nil {
 		return nil, err
 	}
-	filter, err := newEventFilter(spec.Event, spec.DataFormat, spec.Match)
-	if err != nil {
-		return nil, err
-	}
-	stream, err := streams.get(spec.Name)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout(spec.timeoutMS, c.timeout))
 	defer cancel()
-	policy := readPolicy{count: spec.Count, allowEOF: spec.AllowEOF, allowTruncation: spec.AllowTruncation}
-	return streams.read(ctx, spec.Name, stream, policy, filter)
+	return streams.read(ctx, spec.name, stream, spec.policy, spec.filter)
 }
 
 // readPolicy specifies when a short read is an accepted result.
@@ -119,14 +141,25 @@ type closeSSERequest struct {
 	Name string `json:"name"`
 }
 
+// UnmarshalJSON requires a name before any stream state is consulted.
+func (r *closeSSERequest) UnmarshalJSON(raw []byte) error {
+	type fixture closeSSERequest
+	var spec fixture
+	if err := itestkit.DecodeStrictJSON(jsontext.Value(raw), &spec); err != nil {
+		return err
+	}
+	if err := validateStreamName(spec.Name); err != nil {
+		return err
+	}
+	*r = closeSSERequest(spec)
+	return nil
+}
+
 // closeSSE releases a named stream, including one still opening or reading.
 func (c config) closeSSE(_ context.Context, harness any, spec closeSSERequest) (streamResult, error) {
 	streams, err := c.resolveStreams(harness)
 	if err != nil {
 		return streamResult{}, err
-	}
-	if strings.TrimSpace(spec.Name) == "" {
-		return streamResult{}, errors.New("SSE stream name is required")
 	}
 	if closeErr := streams.closeNamed(spec.Name); closeErr != nil {
 		return streamResult{}, closeErr

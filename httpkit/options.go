@@ -58,7 +58,9 @@ func newConfig(options []Option) config {
 	c := config{baseURL: defaultBaseURL, mode: automatic, headers: nil, timeout: defaultTimeout, captureMediaType: false,
 		bodyNormalizer: nil, generators: make(map[string]FileGenerator), signers: make(map[string]RequestSigner[any])}
 	for _, option := range options {
-		option(&c)
+		if option != nil {
+			option(&c)
+		}
 	}
 	return c
 }

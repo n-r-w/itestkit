@@ -280,28 +280,18 @@ func TestCallHandlerRejectsCSRFWithoutCookie(t *testing.T) {
 func TestCallHandlerRejectsCSRFHeaderConflict(t *testing.T) {
 	t.Parallel()
 
-	// Arrange: the fixture sets the CSRF header manually and also asks the helper to derive it.
-	jar := NewCookieJar()
-	jar.store([]*http.Cookie{{Name: "csrf_token", Value: "token-1", Quoted: false, Path: "", Domain: "", Expires: time.Time{}, RawExpires: "", MaxAge: 0, Secure: false, HttpOnly: false, SameSite: 0, Partitioned: false, Raw: "", Unparsed: nil}})
-	handler := http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Fatal("handler must not be called when CSRF header is already set")
-	})
-	harness := newGeneratedHarness(t, handler, jar)
+	// Arrange
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(jsontext.Value(`{
+
+	// Act: decode a fixture that both sets and derives the same header.
+	_, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/mutate",
 		"headers": {"x-csrf-token": "manual-token"},
 		"csrf": {"cookie": "csrf_token", "header": "X-CSRF-Token"}
 	}`))
-	require.NoError(t, err)
-
-	// Act: CallHTTP refuses to overwrite the manually declared header value.
-	_, err = callHandler.Invoke(t.Context(), harness, request)
-
-	// Assert: the error keeps mismatch tests visible in JSONC fixtures.
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "X-CSRF-Token")
+	// Assert
+	require.ErrorContains(t, err, "X-CSRF-Token")
 }
 
 // TestCallHandlerRejectsCookieReuseWithoutJar verifies that cookie reuse is explicit per harness.
@@ -333,23 +323,19 @@ func TestCallHandlerRejectsCookieReuseWithoutJar(t *testing.T) {
 func TestCallHandlerRejectsAmbiguousBody(t *testing.T) {
 	t.Parallel()
 
-	// Arrange: the fixture contains two body sources, which would make request bytes ambiguous.
+	// Arrange
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(jsontext.Value(`{
+
+	// Act: decode a fixture with two body sources.
+	_, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/bad",
 		"body": {"ok": true},
 		"raw_body": "not-json"
 	}`))
-	require.NoError(t, err)
 
-	// Act: request construction rejects the ambiguous body before calling the HTTP handler.
-	harness := newGeneratedHarness(t, http.NewServeMux(), nil)
-	_, err = callHandler.Invoke(t.Context(), harness, request)
-
-	// Assert: the error points to the mutually exclusive fields.
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "body and raw_body are mutually exclusive")
+	// Assert
+	require.ErrorContains(t, err, "body and raw_body are mutually exclusive")
 }
 
 // TestCallHandlerNormalizesTextBody verifies that non-JSON responses remain assertable as strings.

@@ -14,6 +14,9 @@ import (
 // handlerProvider supplies an in-process server.
 type handlerProvider interface{ HTTPHandler() http.Handler }
 
+// httpScheme is the transport scheme for unencrypted HTTP.
+const httpScheme = "http"
+
 // baseURLProvider supplies the current live server origin.
 type baseURLProvider interface{ HTTPBaseURL() string }
 
@@ -124,7 +127,7 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid HTTP base URL: %w", err)
 	}
-	if (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" {
+	if (base.Scheme != httpScheme && base.Scheme != "https") || base.Hostname() == "" {
 		return nil, fmt.Errorf("HTTP base URL must include an HTTP(S) scheme and host: %q", raw)
 	}
 	return base, nil
@@ -157,13 +160,18 @@ func (target transport) release() {
 	}
 }
 
-// operationTimeout interprets the optional positive millisecond budget without overflow.
-func operationTimeout(ms int, fallback time.Duration) (time.Duration, error) {
+// validateTimeout rejects millisecond budgets that cannot represent a positive override.
+func validateTimeout(ms int) error {
 	if ms < 0 || int64(ms) > math.MaxInt64/int64(time.Millisecond) {
-		return 0, errors.New("timeout_ms is out of range")
+		return errors.New("timeout_ms is out of range")
 	}
+	return nil
+}
+
+// operationTimeout applies the fallback to a decoded budget without an override.
+func operationTimeout(ms int, fallback time.Duration) time.Duration {
 	if ms == 0 {
-		return fallback, nil
+		return fallback
 	}
-	return time.Duration(ms) * time.Millisecond, nil
+	return time.Duration(ms) * time.Millisecond
 }

@@ -206,6 +206,10 @@ func TestInboundRegistry_RejectsMalformedRequests(t *testing.T) {
 		{name: "empty single topic", handler: itest.PublishMessageHandlerName, raw: `{"topic":""}`},
 		{name: "null single record", handler: itest.PublishMessageHandlerName, raw: `null`},
 		{name: "missing second topic", handler: itest.PublishBatchHandlerName, raw: `{"records":[{"topic":"first"},{"payload":1}]}`},
+		{name: "blank single topic", handler: itest.PublishMessageHandlerName, raw: `{"topic":" \t "}`},
+		{name: "blank second topic", handler: itest.PublishBatchHandlerName, raw: `{"records":[{"topic":"first"},{"topic":" \t "}]}`},
+		{name: "conflicting single bodies", handler: itest.PublishMessageHandlerName, raw: `{"topic":"first","payload":null,"raw_payload":""}`},
+		{name: "conflicting second bodies", handler: itest.PublishBatchHandlerName, raw: `{"records":[{"topic":"first"},{"topic":"second","payload":null,"raw_payload":""}]}`},
 		{name: "null second record", handler: itest.PublishBatchHandlerName, raw: `{"records":[{"topic":"first"},null]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,25 +248,25 @@ func TestInboundRegistry_EmptyBatch(t *testing.T) {
 	requireQueueJSON(t, `{"records":[]}`, result)
 }
 
-// TestInboundRegistry_OptionalPositions checks that real zero positions are not omitted.
+// TestInboundRegistry_OptionalPositions preserves a nonblank topic verbatim and includes zero positions.
 func TestInboundRegistry_OptionalPositions(t *testing.T) {
 	t.Parallel()
 
 	// Arrange.
 	harness := itest.NewMockInboundHarness(gomock.NewController(t))
 	registry := itest.NewInboundRegistry[*itest.MockInboundHarness]()
-	request := itest.PublishRequest{Topic: "orders", Key: nil, Headers: nil, Payload: nil, RawPayload: nil}
+	request := itest.PublishRequest{Topic: " orders ", Key: nil, Headers: nil, Payload: nil, RawPayload: nil}
 	partition, offset := int32(0), int64(0)
 	harness.EXPECT().PublishMessage(t.Context(), request).Times(1).Return(itest.PublishResult{
-		Topic: "orders", Partition: &partition, Offset: &offset, Metadata: nil,
+		Topic: " orders ", Partition: &partition, Offset: &offset, Metadata: nil,
 	}, nil)
 
 	// Act.
-	result, err := invokeQueueFixture(t, registry, harness, itest.PublishMessageHandlerName, `{"topic":"orders"}`)
+	result, err := invokeQueueFixture(t, registry, harness, itest.PublishMessageHandlerName, `{"topic":" orders "}`)
 
 	// Assert.
 	require.NoError(t, err)
-	requireQueueJSON(t, `{"topic":"orders","partition":0,"offset":0}`, result)
+	requireQueueJSON(t, `{"topic":" orders ","partition":0,"offset":0}`, result)
 }
 
 // TestInboundRegistry_PartialBatchError checks that a partial failure is propagated without replay.
@@ -349,6 +353,9 @@ func requireQueueJSON(t *testing.T, raw string, actual any) {
 
 // customHandlerStub provides an identity handler for the registry test.
 type customHandlerStub struct{}
+
+// customHandlerContract checks that the stub implements the core handler interface.
+var _ itestkit.Handler[*itest.MockOutboundHarness] = customHandlerStub{}
 
 // DecodeRequest passes the request through unchanged.
 func (customHandlerStub) DecodeRequest(raw jsontext.Value) (any, error) { return raw, nil }

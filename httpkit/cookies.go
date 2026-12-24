@@ -107,14 +107,29 @@ type CSRFConfig struct {
 	Header string `json:"header"`
 }
 
-// apply derives the header without overwriting defaults or fixture values.
-func (c CSRFConfig) apply(req *http.Request, jar *CookieJar) error {
-	cookie, header := strings.TrimSpace(c.Cookie), strings.TrimSpace(c.Header)
-	if cookie == "" || header == "" {
+// validate checks required fields and conflicts visible from the fixture alone.
+func (c CSRFConfig) validate(headers map[string]bool) error {
+	header := strings.TrimSpace(c.Header)
+	if strings.TrimSpace(c.Cookie) == "" || header == "" {
 		return errors.New("csrf.cookie and csrf.header are required")
 	}
-	if _, exists := req.Header[http.CanonicalHeaderKey(header)]; exists || strings.EqualFold(header, "Host") {
+	return validateCSRFHeader(header, headers[http.CanonicalHeaderKey(header)])
+}
+
+// validateCSRFHeader prevents CSRF injection from replacing existing or reserved headers.
+func validateCSRFHeader(header string, exists bool) error {
+	if exists || strings.EqualFold(header, "Host") {
 		return fmt.Errorf("csrf header %q conflicts with an existing or reserved header", header)
+	}
+	return nil
+}
+
+// apply derives the header from the jar without overwriting assembled headers.
+func (c CSRFConfig) apply(req *http.Request, jar *CookieJar) error {
+	cookie, header := strings.TrimSpace(c.Cookie), strings.TrimSpace(c.Header)
+	_, exists := req.Header[http.CanonicalHeaderKey(header)]
+	if err := validateCSRFHeader(header, exists); err != nil {
+		return err
 	}
 	if jar == nil {
 		return errors.New("csrf requires harness method HTTPCookieJar() *httpkit.CookieJar")
