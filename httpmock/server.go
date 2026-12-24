@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -188,12 +189,25 @@ func (server *Server) checkPlan(final bool) (CheckResult, error) {
 
 // ServeHTTP records HTTP requests and returns planned responses.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	originalBody := request.Body
+	closeOriginalBody := originalBody != nil
+	defer func() {
+		if closeOriginalBody {
+			_ = originalBody.Close()
+		}
+	}()
+
 	observed, err := server.readObservedRequest(request)
 
 	server.mu.Lock()
 	server.observed = append(server.observed, observed)
 	if err != nil {
 		server.mu.Unlock()
+		if server.httpServer != nil {
+			// Avoid synchronous body draining on a live HTTP/1 keep-alive connection.
+			closeOriginalBody = false
+		}
+		writer.Header().Set("Connection", "close")
 		if errors.Is(err, errRequestBodyTooLarge) {
 			http.Error(writer, requestBodyTooLargeBody, http.StatusRequestEntityTooLarge)
 		} else {
@@ -238,21 +252,24 @@ func (server *Server) readObservedRequest(request *http.Request) (ObservedReques
 	return observed, err
 }
 
-// readBoundedBody closes the reader and rejects bodies larger than the capture limit.
-func readBoundedBody(reader io.ReadCloser, limit int64) ([]byte, error) {
+// readBoundedBody reads up to limit bytes and rejects bodies larger than the capture limit.
+// The caller owns closing reader after recording the observation.
+func readBoundedBody(reader io.Reader, limit int64) ([]byte, error) {
 	if reader == nil {
 		return nil, nil
 	}
-	defer func() {
-		_ = reader.Close()
-	}()
 
-	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read request body: %w", err)
+	source := reader
+	if limit < math.MaxInt64 {
+		source = io.LimitReader(reader, limit+1)
 	}
+	body, err := io.ReadAll(source)
+	// Report a proven size violation before any trailing read or framing error.
 	if int64(len(body)) > limit {
 		return nil, errRequestBodyTooLarge
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read request body: %w", err)
 	}
 
 	return body, nil

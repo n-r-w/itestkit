@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -532,6 +533,13 @@ func TestServer_RecordsBodyCaptureFailures(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 			wantError:  "read request body: unexpected EOF",
 		},
+		{
+			name:       "oversized read paired with error",
+			plan:       `{"calls":[]}`,
+			body:       &dataAndErrorReader{data: []byte("12345"), err: io.ErrUnexpectedEOF, done: false},
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantError:  "request body exceeds limit",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -566,6 +574,111 @@ func TestServer_RecordsBodyCaptureFailures(t *testing.T) {
 			assert.Contains(t, observed.BodyError, tc.wantError)
 		})
 	}
+}
+
+// TestServer_RecordsOversizedRequestBeforeBodyClose ensures slow body close cannot hide a violation.
+func TestServer_RecordsOversizedRequestBeforeBodyClose(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	server := NewHandler(WithMaxRequestBodyBytes(4))
+	require.NoError(t, server.Plan(t.Context(), decodePlan(t, `{"calls":[]}`)))
+	closing := make(chan struct{})
+	release := make(chan struct{})
+	body := &blockingCloseReadCloser{
+		reader:  bytes.NewBufferString("12345"),
+		closing: closing,
+		release: release,
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/upload", nil)
+	request.Body = body
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+
+	// Act.
+	go func() {
+		defer close(done)
+		server.ServeHTTP(response, request)
+	}()
+	<-closing
+	verified, verifyErr := server.Verify(t.Context())
+	close(release)
+	<-done
+
+	// Assert.
+	assert.Equal(t, http.StatusRequestEntityTooLarge, response.Code)
+	assert.Equal(t, "close", response.Header().Get("Connection"))
+	require.ErrorContains(t, verifyErr, "request body exceeds limit")
+	require.Len(t, verified.ObservedRequests, 1)
+	assert.Equal(t, "request body exceeds limit", verified.ObservedRequests[0].BodyError)
+}
+
+// TestServer_MaxInt64BodyLimitDoesNotOverflow checks that math.MaxInt64 captures bodies without overflow.
+func TestServer_MaxInt64BodyLimitDoesNotOverflow(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	server := NewHandler(WithMaxRequestBodyBytes(math.MaxInt64))
+	require.NoError(t, server.Plan(t.Context(), decodePlan(t,
+		`{"calls":[{"method":"POST","path":"/upload","raw_body":"abc","expected_count":1,"response":{"status":200}}]}`)))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/upload", bytes.NewBufferString("abc"))
+	response := httptest.NewRecorder()
+
+	// Act.
+	server.ServeHTTP(response, request)
+	verified, verifyErr := server.Verify(t.Context())
+
+	// Assert.
+	assert.Equal(t, http.StatusOK, response.Code)
+	require.NoError(t, verifyErr)
+	require.Len(t, verified.ObservedRequests, 1)
+	assert.Equal(t, "abc", verified.ObservedRequests[0].Body)
+}
+
+// dataAndErrorReader returns its payload and error in a single Read call.
+type dataAndErrorReader struct {
+	// data holds the bytes returned on the first Read.
+	data []byte
+	// err is the terminal error returned alongside data.
+	err error
+	// done tracks whether the first Read already occurred.
+	done bool
+}
+
+var _ io.Reader = (*dataAndErrorReader)(nil)
+
+func (r *dataAndErrorReader) Read(dst []byte) (int, error) {
+	if r.done {
+		return 0, r.err
+	}
+	r.done = true
+	n := copy(dst, r.data)
+	return n, r.err
+}
+
+// blockingCloseReadCloser signals when Close starts and blocks until release is closed.
+type blockingCloseReadCloser struct {
+	// reader provides body bytes for Read calls.
+	reader io.Reader
+	// closing is closed once Close begins executing.
+	closing chan struct{}
+	// release unblocks Close when closed by the test.
+	release chan struct{}
+}
+
+var (
+	_ io.Reader     = (*blockingCloseReadCloser)(nil)
+	_ io.ReadCloser = (*blockingCloseReadCloser)(nil)
+)
+
+func (r *blockingCloseReadCloser) Read(dst []byte) (int, error) {
+	return r.reader.Read(dst)
+}
+
+func (r *blockingCloseReadCloser) Close() error {
+	close(r.closing)
+	<-r.release
+	return nil
 }
 
 // TestNewRegistry_IncludesPresetAndCustom checks registry composition.
