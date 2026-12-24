@@ -200,7 +200,8 @@ func NormalizeProtoMessageWithOptions(msg proto.Message, opts protojson.MarshalO
 }
 
 // NormalizeValue projects composite Go values with JSON v2 tags and protobuf JSON for messages.
-// Nil Go maps, slices, and message pointers become null; cycles in Go containers return an error.
+// Nil Go maps, slices, and message pointers become null. Cycles in Go containers
+// or protobuf messages return an error; shared acyclic values are allowed.
 func NormalizeValue(value any) (any, error) {
 	return protojsonview.NormalizeValue(value)
 }

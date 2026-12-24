@@ -41,7 +41,9 @@ func TestIntegrationHarness_PublishAwaitVerify(t *testing.T) {
 	// Arrange
 	const clusterID = "itestkit-kafka-v2"
 	suite, harness := newIntegrationHarness(t, "integration/publish verify", WithClusterID(clusterID))
-	require.Equal(t, clusterID, suite.container.ClusterID)
+	// The v0.45.0 Kafka module reads CLUSTER_ID from the container environment;
+	// its confluent-local startup script still formats storage with a random UUID.
+	require.Equal(t, clusterID, suite.container.ClusterID, "container CLUSTER_ID environment value")
 	admin, err := sarama.NewClusterAdmin(suite.Brokers(), newSaramaConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, admin.Close()) })

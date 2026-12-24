@@ -16,18 +16,20 @@ const defaultImage = "confluentinc/confluent-local:7.5.0"
 // startupCleanupTimeout bounds container cleanup after failed startup.
 const startupCleanupTimeout = 30 * time.Second
 
-// suiteConfig holds the image and broker identity for a suite.
+// suiteConfig holds container startup options for a suite.
 type suiteConfig struct {
 	// image identifies the Kafka container image.
 	image string
-	// clusterID overrides the container module's generated KRaft cluster ID.
+	// clusterID overrides the container module's default CLUSTER_ID environment value.
 	clusterID string
 }
 
 // SuiteOption configures a Kafka test suite.
 type SuiteOption func(*suiteConfig)
 
-// WithClusterID sets the KRaft cluster ID for the suite's container.
+// WithClusterID forwards id to the testcontainers Kafka module's WithClusterID,
+// which sets the container's CLUSTER_ID environment variable. The v0.45.0
+// module still formats confluent-local storage with a random UUID.
 func WithClusterID(id string) SuiteOption {
 	return func(config *suiteConfig) { config.clusterID = id }
 }
@@ -37,7 +39,7 @@ func WithImage(image string) SuiteOption {
 	return func(config *suiteConfig) { config.image = image }
 }
 
-// run starts Kafka with the selected image and an optional cluster ID override.
+// run starts Kafka with the selected image and optional CLUSTER_ID environment override.
 func (config suiteConfig) run(ctx context.Context) (*testkafka.KafkaContainer, error) {
 	if config.clusterID == "" {
 		return testkafka.Run(ctx, config.image)

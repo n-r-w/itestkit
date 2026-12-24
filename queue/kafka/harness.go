@@ -3,14 +3,14 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -26,9 +26,6 @@ const (
 	// namespaceJoiner separates physical namespaces from logical topics and cannot occur in a namespace.
 	namespaceJoiner = "."
 )
-
-// caseSequence gives each harness in this process a distinct namespace, even on a shared broker.
-var caseSequence atomic.Uint64 //nolint:gochecknoglobals // Namespace allocation spans independent suites.
 
 // errBrokerClosed reports an attempted operation on a cleaned-up harness.
 var errBrokerClosed = errors.New("kafka harness is closed")
@@ -398,9 +395,11 @@ func normalizeBrokers(brokers []string) []string {
 	return normalized
 }
 
-// newCaseNamespace assigns a physical namespace to a harness.
+// newCaseNamespace isolates physical topics across harnesses and test processes on the same broker.
 func newCaseNamespace(caseName string) string {
-	return normalizeNamespace(caseName) + "-" + strconv.FormatUint(caseSequence.Add(1), 36)
+	var suffix [12]byte
+	_, _ = rand.Read(suffix[:]) // Read always fills the buffer and never returns an error.
+	return normalizeNamespace(caseName) + "-" + hex.EncodeToString(suffix[:])
 }
 
 // normalizeNamespace brings the namespace to a Kafka topic-safe format.
@@ -635,7 +634,7 @@ func newSaramaConfig() *sarama.Config {
 	return config
 }
 
-// toSaramaRecordHeaders converts headers harness to sarama headers.
+// toSaramaRecordHeaders converts harness headers to Sarama headers, preserving null and empty values.
 func toSaramaRecordHeaders(headers []harnessHeader) []sarama.RecordHeader {
 	if len(headers) == 0 {
 		return nil
@@ -643,7 +642,7 @@ func toSaramaRecordHeaders(headers []harnessHeader) []sarama.RecordHeader {
 
 	result := make([]sarama.RecordHeader, len(headers))
 	for index, header := range headers {
-		result[index] = sarama.RecordHeader{Key: []byte(header.Key), Value: append([]byte(nil), header.Value...)}
+		result[index] = sarama.RecordHeader{Key: []byte(header.Key), Value: bytes.Clone(header.Value)}
 	}
 
 	return result

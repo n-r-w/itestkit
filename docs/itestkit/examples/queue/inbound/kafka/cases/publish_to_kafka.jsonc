@@ -1,0 +1,34 @@
+{
+  // Publish to a fresh single-partition topic and check the acknowledgment from Kafka.
+  "name": "publish order to Kafka",
+  "steps": [
+    {
+      // Provision first so an application consumer can be configured with the physical topic.
+      "id": "provision",
+      "kind": "prepare",
+      "handler": "EnsureTopic",
+      "request": "orders",
+      "expect": {"orders": {"$not_empty": true}}
+    },
+    {
+      "id": "publish",
+      "kind": "publish",
+      "handler": "PublishMessage",
+      "request": {
+        "topic": "orders",
+        "key": "order-1",
+        "payload": {"event": "created"}
+      }
+    }
+  ],
+  "assert": {
+    "code": "OK",
+    "response_from_step": "publish",
+    "response": {
+      "topic": "orders",
+      "partition": 0,
+      "offset": 0,
+      "metadata": {"physical_topic": "{{steps.provision.response.orders}}"}
+    }
+  }
+}

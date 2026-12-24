@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/apipb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -56,7 +57,7 @@ func TestNormalizeValue_Composite(t *testing.T) {
 	}, got)
 }
 
-// TestNormalizeValue_Cycles checks cycles across pointers, maps, and slices without rejecting shared values.
+// TestNormalizeValue_Cycles rejects cyclic Go and protobuf values but accepts shared leaves.
 func TestNormalizeValue_Cycles(t *testing.T) {
 	t.Parallel()
 
@@ -71,14 +72,23 @@ func TestNormalizeValue_Cycles(t *testing.T) {
 	object["self"] = object
 	items := []any{nil}
 	items[0] = items
+	protoObject := &structpb.Struct{}
+	protoObject.Fields = map[string]*structpb.Value{"self": structpb.NewStructValue(protoObject)}
+	protoList := &structpb.ListValue{}
+	protoList.Values = []*structpb.Value{structpb.NewListValue(protoList)}
 	shared := wrapperspb.Int64(1)
+	sharedProtoLeaf := structpb.NewStringValue("leaf")
+	sharedProtoList := &structpb.ListValue{Values: []*structpb.Value{sharedProtoLeaf, sharedProtoLeaf}}
 
 	// Act and assert.
-	for _, value := range []any{head, object, items} {
+	for _, value := range []any{head, object, items, []any{protoObject}, []any{protoList}} {
 		_, err := NormalizeValue(value)
 		require.ErrorContains(t, err, "cycle")
 	}
 	got, err := NormalizeValue([]proto.Message{shared, shared})
 	require.NoError(t, err)
 	require.Equal(t, []any{"1", "1"}, got)
+	got, err = NormalizeValue([]any{sharedProtoList})
+	require.NoError(t, err)
+	require.Equal(t, []any{[]any{"leaf", "leaf"}}, got)
 }
