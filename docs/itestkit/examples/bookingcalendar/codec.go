@@ -32,7 +32,7 @@ func (err bookingStatusError) Error() string {
 	return err.message
 }
 
-// bookingStatusCodec converts JSONC assert.code values into typed statuses.
+// bookingStatusCodec validates the example's fixture string status codes.
 type bookingStatusCodec struct{}
 
 // Parse validates supported status codes used by the example fixtures.

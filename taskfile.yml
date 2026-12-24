@@ -2,6 +2,10 @@ version: "3"
 
 vars:
   MODULES: ['.', './grpc', './queue/kafka']
+  EXAMPLES_MODULE: './docs/itestkit/examples'
+  LINT_COMMAND: >-
+    golangci-lint run --config "{{.ROOT_DIR}}/.golangci.yml" &&
+    go run github.com/n-r-w/ifaceguard/cmd/ifaceguard@v1.1.1 --config "{{.ROOT_DIR}}/ifaceguard.cfg"
 
 tasks:
   test:
@@ -17,10 +21,18 @@ tasks:
       - for: {var: MODULES}
         task: module:run
         vars: {MODULE: '{{.ITEM}}', COMMAND: '{{.LINT_COMMAND}}'}
-    vars:
-      LINT_COMMAND: >-
-        golangci-lint run --config "{{.ROOT_DIR}}/.golangci.yml" &&
-        go run github.com/n-r-w/ifaceguard/cmd/ifaceguard@v1.1.1 --config "{{.ROOT_DIR}}/ifaceguard.cfg"
+
+  test:examples:
+    desc: "Run the fast examples tests with the race detector"
+    cmds:
+      - task: module:run
+        vars: {MODULE: '{{.EXAMPLES_MODULE}}', COMMAND: 'go test -race ./...'}
+
+  lint:examples:
+    desc: "Run golangci-lint and ifaceguard in the examples module"
+    cmds:
+      - task: module:run
+        vars: {MODULE: '{{.EXAMPLES_MODULE}}', COMMAND: '{{.LINT_COMMAND}}'}
 
   fmt:
     desc: "Format Go code in each module"
@@ -37,7 +49,7 @@ tasks:
     cmds:
       - |
         modules=$(go list -m all) || exit 1
-        if printf '%s\n' "$modules" | grep -Ei 'protobuf|google\.golang\.org/grpc|ibm/sarama|testcontainers-go|docker/docker|opentelemetry'; then
+        if printf '%s\n' "$modules" | grep -Ei 'protobuf|google\.golang\.org/grpc|ibm/sarama|testcontainers-go|docker/docker|opentelemetry|modelcontextprotocol/go-sdk'; then
           echo 'Forbidden dependencies in the root module graph' >&2
           exit 1
         fi

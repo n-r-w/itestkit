@@ -15,7 +15,7 @@ const (
 	outboundStatusError string = "ERROR"
 )
 
-// outboundStatusCodec converts string status from JSONC into domain type.
+// outboundStatusCodec normalizes and validates fixture string status codes.
 type outboundStatusCodec struct{}
 
 // Parse parses case status code string.

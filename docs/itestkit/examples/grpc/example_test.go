@@ -14,7 +14,7 @@ const casesRootDir = "cases"
 //go:embed cases/*.jsonc
 var casesFS embed.FS
 
-// TestGRPCExample shows a minimal itestkit/grpc run with one case.
+// TestGRPCExample runs embedded cases with itestkit/grpc/v2.
 func TestGRPCExample(t *testing.T) {
 	t.Parallel()
 

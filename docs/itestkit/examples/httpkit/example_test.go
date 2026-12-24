@@ -8,8 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// casesRootDir is the directory containing the embedded scenarios.
 const casesRootDir = "cases"
 
+// casesFS holds the HTTP example scenarios.
+//
 //go:embed cases/*.jsonc
 var casesFS embed.FS
 

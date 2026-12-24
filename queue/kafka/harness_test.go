@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -36,21 +37,62 @@ func newTestHarness(
 	}
 }
 
-// TestHarness_ResolveTopic checks the namespace isolation of topic names.
+// TestHarness_ResolveTopic checks case isolation and preservation of logical topic names.
 func TestHarness_ResolveTopic(t *testing.T) {
 	t.Parallel()
 
 	// Arrange
 	harness := newTestHarness(nil, "case-a", nil, nil, nil, nil)
 	harnessWithoutNamespace := newTestHarness(nil, "", nil, nil, nil, nil)
+	casePath := "suite/" + strings.Repeat("a", 194)
+	left := newTestHarness(nil, newCaseNamespace(casePath), nil, nil, nil, nil)
+	right := newTestHarness(nil, newCaseNamespace(casePath), nil, nil, nil, nil)
+	const logical = "orders.fulfillment.completed"
+	oversized := strings.Repeat("a", 250)
 
 	// Act
 	isolated := harness.ResolveTopic("orders")
 	unscoped := harnessWithoutNamespace.ResolveTopic("orders")
+	leftTopic := left.ResolveTopic(logical)
+	rightTopic := right.ResolveTopic(logical)
+	oversizedTopic := left.ResolveTopic(oversized)
 
 	// Assert
 	require.Equal(t, "case-a.orders", isolated)
 	require.Equal(t, "orders", unscoped)
+	for _, physical := range []string{leftTopic, rightTopic} {
+		require.LessOrEqual(t, len(physical), 249)
+		require.Regexp(t, `^suite-a+-[a-f0-9]{24}\.orders\.fulfillment\.completed$`, physical)
+	}
+	require.Equal(t, leftTopic, left.ResolveTopic(logical))
+	require.NotEqual(t, leftTopic, rightTopic)
+	require.Regexp(t, `^[a-f0-9]{24}\.`+oversized+`$`, oversizedTopic)
+}
+
+// TestHarness_RejectsOversizedTopic checks that broker-facing operations reject an unshortenable topic.
+func TestHarness_RejectsOversizedTopic(t *testing.T) {
+	t.Parallel()
+
+	// Arrange
+	writer := NewMockmessageWriter(gomock.NewController(t))
+	ensure := func(context.Context, string) error { return errors.New("unexpected broker call") }
+	harness := newTestHarness(nil, newCaseNamespace("suite/case"), writer, nil, ensure, nil)
+	logical := strings.Repeat("a", 250)
+
+	// Act
+	_, ensureErr := harness.EnsureTopics(t.Context(), logical)
+	_, publishErr := harness.PublishMessage(t.Context(), itest.PublishRequest{
+		Topic: logical, Key: nil, Headers: nil, Payload: nil, RawPayload: nil,
+	})
+	planErr := harness.PlanOutbound(t.Context(), probe.OutboundExpectation{
+		Topic: logical, Key: nil, Headers: nil, HeadersMode: probe.HeadersModeExact,
+		ExpectedCount: 0, Payload: nil, PayloadSubset: nil, Ordering: probe.OrderingStrict,
+	})
+
+	// Assert
+	for _, err := range []error{ensureErr, publishErr, planErr} {
+		require.ErrorContains(t, err, "249")
+	}
 }
 
 // TestNormalizeNamespace checks case namespace normalization for a safe topic-prefix.
@@ -73,7 +115,16 @@ func TestHarness_PublishAndVerifyFlow(t *testing.T) {
 
 	key := ""
 	payload := jsontext.Value(`{"event":"created","order_id":9007199254740993}`)
-	physical := "case-a.orders"
+	const logical = "orders.fulfillment.completed"
+	harness := newTestHarness(
+		[]string{"127.0.0.1:9092"},
+		newCaseNamespace("suite/"+strings.Repeat("a", 194)),
+		writer,
+		nil,
+		func(_ context.Context, _ string) error { return nil },
+		func(_ string) (messageReader, error) { return reader, nil },
+	)
+	physical := harness.ResolveTopic(logical)
 	record := harnessMessage{
 		Topic: physical, Key: []byte{}, Value: payload,
 		Headers: []harnessHeader{{Key: "x-flow", Value: []byte("itest")}}, Offset: 0,
@@ -95,18 +146,9 @@ func TestHarness_PublishAndVerifyFlow(t *testing.T) {
 		},
 	)
 
-	harness := newTestHarness(
-		[]string{"127.0.0.1:9092"},
-		"case-a",
-		writer,
-		nil,
-		func(_ context.Context, _ string) error { return nil },
-		func(_ string) (messageReader, error) { return reader, nil },
-	)
-
 	// Act
 	err := harness.PlanOutbound(t.Context(), probe.OutboundExpectation{
-		Topic:         "orders",
+		Topic:         logical,
 		Key:           &key,
 		Headers:       map[string]string{"x-flow": "itest"},
 		HeadersMode:   probe.HeadersModeExact,
@@ -117,7 +159,7 @@ func TestHarness_PublishAndVerifyFlow(t *testing.T) {
 	})
 	require.NoError(t, err)
 	published, err := harness.PublishMessage(t.Context(), itest.PublishRequest{
-		Topic: "orders", Key: &key, Headers: map[string]string{"x-flow": "itest"}, Payload: payload, RawPayload: nil,
+		Topic: logical, Key: &key, Headers: map[string]string{"x-flow": "itest"}, Payload: payload, RawPayload: nil,
 	})
 	require.NoError(t, err)
 	result, err := harness.VerifyOutbound(t.Context())
@@ -125,12 +167,12 @@ func TestHarness_PublishAndVerifyFlow(t *testing.T) {
 	// Assert
 	require.NoError(t, err)
 	require.Equal(t, itest.PublishResult{
-		Topic: "orders", Partition: new(int32(2)), Offset: new(int64(1)),
+		Topic: logical, Partition: new(int32(2)), Offset: new(int64(1)),
 		Metadata: map[string]any{"physical_topic": physical},
 	}, published)
 	require.Equal(t, 1, result.MatchedCount)
 	require.Len(t, result.ObservedMessages, 1)
-	require.Equal(t, "orders", result.ObservedMessages[0].Topic)
+	require.Equal(t, logical, result.ObservedMessages[0].Topic)
 }
 
 // TestHarness_AwaitZeroExpectedCountWindow checks await semantics when expected_count=0.

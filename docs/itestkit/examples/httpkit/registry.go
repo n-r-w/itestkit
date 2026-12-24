@@ -12,9 +12,12 @@ const xlsxResponseBodyType = "xlsx"
 
 // reportBodyConfig is the JSONC response_body contract used by report cases.
 type reportBodyConfig struct {
-	Type      string `json:"type"`
-	Sheet     string `json:"sheet"`
-	HeaderRow int    `json:"header_row"`
+	// Type selects the response body format to summarize.
+	Type string `json:"type"`
+	// Sheet names the worksheet included in the report summary.
+	Sheet string `json:"sheet"`
+	// HeaderRow is the row number for the worksheet's column headers.
+	HeaderRow int `json:"header_row"`
 }
 
 // reportBodyNormalizer converts binary report bytes into a stable JSON-safe summary.

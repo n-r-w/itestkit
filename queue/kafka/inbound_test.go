@@ -117,5 +117,5 @@ func TestHarness_PublishMessageRejectsAmbiguousPayload(t *testing.T) {
 	_, err := harness.PublishMessage(t.Context(), request)
 
 	// Assert
-	require.ErrorIs(t, err, errAmbiguousPayload)
+	require.ErrorContains(t, err, "mutually exclusive")
 }

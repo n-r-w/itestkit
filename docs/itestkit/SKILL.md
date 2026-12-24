@@ -66,7 +66,7 @@ Minimal JSONC case:
 </fixtures>
 
 <minimal_example>
-Use `SuiteCaseHarnessFactory[SC, C]` for case-local resources and `SuiteLifecycle[SC]` for shared resources. Use `NoopLifecycle()` (a `SuiteLifecycle[struct{}]`) when only the case harness needs setup. The root README shows complete wiring.
+Use `SuiteCaseHarnessFactory[SC, C]` for case-local resources and `SuiteLifecycle[SC]` for shared resources. Use `NoopLifecycle()` (a `SuiteLifecycle[struct{}]`) when only the case harness needs setup. See [the custom example](examples/custom) or [the gRPC example](examples/grpc) for complete wiring.
 
 ```go
 cases, err := itestkit.LoadCases(source, "cases", registry)
@@ -104,6 +104,7 @@ Before planning to use `itestkit`, read the examples closest to your case:
 11. [Adapter-style external gRPC call (target and dial options)](examples/extapigrpcadapter)
 12. [Inbound HTTP handler](examples/httpkit)
 13. [SQL execution and query assertions](examples/sqlcheck)
+14. [Kafka inbound topic provisioning and publishing (Docker)](examples/queue/inbound/kafka)
 </examples>
 
 </itestkit_usage>

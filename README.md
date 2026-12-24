@@ -115,7 +115,7 @@ From the repository root, run `task test` and `task lint` for the root, gRPC, an
 
 # Docker-dependent Kafka coverage (requires Docker):
 (cd queue/kafka && go test -race -tags=integration ./...)
-(cd docs/itestkit/examples/queue/outbound && go test -race -tags=integration .)
+(cd docs/itestkit/examples && go test -race -tags=integration ./queue/inbound/... ./queue/outbound/...)
 ```
 
 ## Migrating from v1.6.0 to v2.0.0

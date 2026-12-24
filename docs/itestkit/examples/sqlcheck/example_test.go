@@ -35,6 +35,9 @@ func TestSQLCheckExample(t *testing.T) {
 // sqlHarnessFactory supplies an isolated database handle for each case.
 type sqlHarnessFactory struct{}
 
+// sqlHarnessFactoryContract checks the runner's case factory contract.
+var _ itestkit.SuiteCaseHarnessFactory[struct{}, sqlcheck.StaticDB] = sqlHarnessFactory{}
+
 // NewCaseHarness acquires a handle that lives for the entire case.
 func (sqlHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) sqlcheck.StaticDB {
 	t.Helper()
@@ -47,6 +50,9 @@ func (sqlHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) sqlcheck.Stati
 
 // orderConnector opens an isolated fake connection without driver registration.
 type orderConnector struct{}
+
+// orderConnectorContract checks that the connector can be passed to sql.OpenDB.
+var _ driver.Connector = orderConnector{}
 
 // Connect opens a connection for the case.
 func (orderConnector) Connect(context.Context) (driver.Conn, error) { return orderDriver{}.Open("") }

@@ -25,13 +25,12 @@ const (
 	saramaNetworkTimeout = 5 * time.Second
 	// namespaceJoiner separates physical namespaces from logical topics and cannot occur in a namespace.
 	namespaceJoiner = "."
+	// maxKafkaTopicLength is the broker's limit for ASCII topic names.
+	maxKafkaTopicLength = 249
 )
 
 // errBrokerClosed reports an attempted operation on a cleaned-up harness.
 var errBrokerClosed = errors.New("kafka harness is closed")
-
-// errAmbiguousPayload rejects competing JSON and raw bodies.
-var errAmbiguousPayload = errors.New("payload and raw_payload cannot both be set")
 
 // PublishMessage describes the message data to be sent to Kafka.
 type PublishMessage struct {
@@ -49,7 +48,7 @@ type PublishMessage struct {
 type Harness struct {
 	// brokers holds the bootstrap addresses used for admin and reader connections.
 	brokers []string
-	// caseNamespace is the unique prefix of all physical topics for this case.
+	// caseNamespace holds the readable case prefix and the unique random suffix.
 	caseNamespace string
 
 	writer messageWriter
@@ -92,8 +91,11 @@ func (harness *Harness) ensureLogicalTopic(ctx context.Context, logical string) 
 	if logical == "" {
 		return "", errors.New("topic is required")
 	}
-	physical := harness.ResolveTopic(logical)
-	if err := harness.ensureTopicFn(ctx, physical); err != nil {
+	physical, err := harness.composePhysicalTopic(logical)
+	if err != nil {
+		return "", err
+	}
+	if err = harness.ensureTopicFn(ctx, physical); err != nil {
 		return "", fmt.Errorf("ensure topic %q: %w", physical, err)
 	}
 	return physical, nil
@@ -103,11 +105,11 @@ func (harness *Harness) ensureLogicalTopic(ctx context.Context, logical string) 
 // and RawPayload are mutually exclusive. If neither is set, the record has a
 // null Kafka value. Context cancellation may leave publication indeterminate.
 func (harness *Harness) PublishMessage(ctx context.Context, req itest.PublishRequest) (itest.PublishResult, error) {
+	if err := req.Validate(); err != nil {
+		return itest.PublishResult{}, err
+	}
 	payload := []byte(req.Payload)
 	if req.RawPayload != nil {
-		if req.Payload != nil {
-			return itest.PublishResult{}, errAmbiguousPayload
-		}
 		payload = []byte(*req.RawPayload)
 	}
 	return harness.publish(ctx, PublishMessage{Topic: req.Topic, Key: req.Key, Headers: req.Headers, Payload: payload})
@@ -160,17 +162,39 @@ func NewHarness(brokers []string, caseNamespace string) (*Harness, error) {
 	return harness, nil
 }
 
-// ResolveTopic adds a namespace prefix to the base topic to isolate cases.
-func (harness *Harness) ResolveTopic(baseTopic string) string {
-	normalizedTopic := strings.TrimSpace(baseTopic)
-	if harness.caseNamespace == "" {
-		return normalizedTopic
+// ResolveTopic returns the case-isolated physical topic. If even the suffix and
+// logical topic exceed Kafka's limit, it returns that name intact; broker-facing
+// harness methods reject it before making a Kafka request.
+func (harness *Harness) ResolveTopic(logicalTopic string) string {
+	physical, _ := harness.composePhysicalTopic(logicalTopic)
+	return physical
+}
+
+// composePhysicalTopic fits the readable prefix around the immutable suffix and logical topic.
+func (harness *Harness) composePhysicalTopic(logicalTopic string) (string, error) {
+	logical := strings.TrimSpace(logicalTopic)
+	namespace, tail := harness.caseNamespace, logical
+	if namespace != "" && logical != "" {
+		tail = namespaceJoiner + logical
 	}
-	if normalizedTopic == "" {
-		return harness.caseNamespace
+	if len(namespace)+len(tail) <= maxKafkaTopicLength {
+		return namespace + tail, nil
 	}
 
-	return harness.caseNamespace + namespaceJoiner + normalizedTopic
+	// The last dash precedes the complete random suffix; earlier dashes are part of the readable prefix.
+	if dash := strings.LastIndexByte(namespace, '-'); dash >= 0 {
+		suffix := namespace[dash+1:]
+		room := maxKafkaTopicLength - len(suffix) - len(tail)
+		if room > 1 {
+			return namespace[:room-1] + "-" + suffix + tail, nil
+		}
+		namespace = suffix
+	}
+	physical := namespace + tail
+	if len(physical) > maxKafkaTopicLength {
+		return physical, fmt.Errorf("topic name is %d characters; Kafka requires <= %d", len(physical), maxKafkaTopicLength)
+	}
+	return physical, nil
 }
 
 // PublishJSON serializes the payload and sends the message to Kafka.
@@ -284,7 +308,7 @@ func (harness *Harness) AwaitOutbound(ctx context.Context) (probe.CheckResult, e
 	}
 
 	result, err := probe.EvaluateAwait(normalizedPlan, harness.observed, windowExpired)
-	return harness.normalizeResultTopics(result), err
+	return harness.normalizeResultTopics(normalizedPlan.Topic, result), err
 }
 
 // VerifyOutbound performs final verification of published messages.
@@ -302,16 +326,18 @@ func (harness *Harness) VerifyOutbound(ctx context.Context) (probe.CheckResult, 
 	}
 
 	result, err := probe.EvaluateVerify(normalizedPlan, harness.observed)
-	return harness.normalizeResultTopics(result), err
+	return harness.normalizeResultTopics(normalizedPlan.Topic, result), err
 }
 
 // normalizeResultTopics returns messages with logical topics without a case namespace prefix.
-func (harness *Harness) normalizeResultTopics(result probe.CheckResult) probe.CheckResult {
+func (harness *Harness) normalizeResultTopics(physicalTopic string, result probe.CheckResult) probe.CheckResult {
 	if harness.caseNamespace == "" {
 		return result
 	}
 
-	prefix := harness.caseNamespace + namespaceJoiner
+	// The active physical topic has the namespace actually used, including any shortening.
+	namespace, _, _ := strings.Cut(physicalTopic, namespaceJoiner)
+	prefix := namespace + namespaceJoiner
 	normalizedMessages := make([]probe.Message, len(result.ObservedMessages))
 	for index, message := range result.ObservedMessages {
 		normalizedMessages[index] = message
