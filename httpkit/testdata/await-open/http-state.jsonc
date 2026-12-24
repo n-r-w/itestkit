@@ -1,0 +1,5 @@
+{
+  // Stream registration is not safe to repeat inside the outer await loop.
+  "name": "cannot await stream opening",
+  "steps": [{"id":"open","kind":"await","handler":"OpenSSE","request":{"name":"feed","request":{"method":"GET","path":"/events"}},"retry":{"timeout_ms":100,"interval_ms":1},"expect":{}}]
+}

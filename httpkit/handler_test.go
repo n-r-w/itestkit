@@ -1,13 +1,17 @@
-package httpserver
+package httpkit
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/n-r-w/itestkit/v2"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,7 +40,7 @@ func newGeneratedHarness(t *testing.T, handler http.Handler, jar *CookieJar) *ge
 func TestCallHandlerInvokesHTTPHandler(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the HTTP handler checks the transport-level request created from JSONC fields.
+	// Arrange: the HTTP handler checks the transport-level request created from JSONC fields.
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		assert.Equal(t, http.MethodPost, request.Method)
 		assert.Equal(t, "api.test", request.Host)
@@ -60,7 +64,7 @@ func TestCallHandlerInvokesHTTPHandler(t *testing.T) {
 	harness := newGeneratedHarness(t, handler, nil)
 
 	callHandler := NewCallHandler[*generatedHarness](WithBaseURL("http://api.test"))
-	rawRequest := json.RawMessage(`{
+	rawRequest := jsontext.Value(`{
 		"method": "POST",
 		"path": "/v1/orders",
 		"query": {"kind": "new"},
@@ -69,7 +73,7 @@ func TestCallHandlerInvokesHTTPHandler(t *testing.T) {
 		"capture_headers": ["X-Trace"]
 	}`)
 
-	// ACT: decode the fixture request, invoke the handler, and normalize the response for comparison.
+	// Act: decode the fixture request, invoke the handler, and normalize the response for comparison.
 	request, err := callHandler.DecodeRequest(rawRequest)
 	require.NoError(t, err)
 	response, err := callHandler.Invoke(t.Context(), harness, request)
@@ -77,14 +81,14 @@ func TestCallHandlerInvokesHTTPHandler(t *testing.T) {
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: the normalized response contains only stable fields controlled by the fixture contract.
-	assert.Equal(t, map[string]any{
+	// Assert: the normalized response contains only stable fields controlled by the fixture contract.
+	assertResponse(t, map[string]any{
 		"status": http.StatusCreated,
 		"headers": map[string][]string{
 			"X-Trace": {"trace-1"},
 		},
 		"body": map[string]any{
-			"id": float64(123),
+			"id": itestkit.JSONNumber("123"),
 			"ok": true,
 		},
 	}, normalized)
@@ -94,7 +98,7 @@ func TestCallHandlerInvokesHTTPHandler(t *testing.T) {
 func TestCallHandlerCapturesAbsentHeaderAsEmptyList(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the handler returns JSON without the requested Set-Cookie header.
+	// Arrange: the handler returns JSON without the requested Set-Cookie header.
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		_, err := writer.Write([]byte(`{"ok":true}`))
@@ -102,21 +106,21 @@ func TestCallHandlerCapturesAbsentHeaderAsEmptyList(t *testing.T) {
 	})
 	harness := newGeneratedHarness(t, handler, nil)
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "GET",
 		"path": "/without-cookie",
 		"capture_headers": ["Set-Cookie"]
 	}`))
 	require.NoError(t, err)
 
-	// ACT: response normalization includes the requested header even though it is absent.
+	// Act: response normalization includes the requested header even though it is absent.
 	response, err := callHandler.Invoke(t.Context(), harness, request)
 	require.NoError(t, err)
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: exact comparisons can distinguish an explicitly captured absent header from an omitted header.
-	assert.Equal(t, map[string]any{
+	// Assert: exact comparisons can distinguish an explicitly captured absent header from an omitted header.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"headers": map[string][]string{
 			"Set-Cookie": {},
@@ -129,7 +133,7 @@ func TestCallHandlerCapturesAbsentHeaderAsEmptyList(t *testing.T) {
 func TestCallHandlerKeepsCookiesInCaseJar(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: one endpoint issues a session cookie and another endpoint requires it.
+	// Arrange: one endpoint issues a session cookie and another endpoint requires it.
 	jar := NewCookieJar()
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
@@ -160,8 +164,8 @@ func TestCallHandlerKeepsCookiesInCaseJar(t *testing.T) {
 
 	callHandler := NewCallHandler[*generatedHarness]()
 
-	// ACT: the first step stores the cookie and exposes selected cookie fields for assertion.
-	loginRequest, err := callHandler.DecodeRequest(json.RawMessage(`{
+	// Act: the first step stores the cookie and exposes selected cookie fields for assertion.
+	loginRequest, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/login",
 		"capture_cookies": ["session_id"]
@@ -172,8 +176,8 @@ func TestCallHandlerKeepsCookiesInCaseJar(t *testing.T) {
 	loginNormalized, err := callHandler.NormalizeResponse(loginResponse)
 	require.NoError(t, err)
 
-	// ACT: the second step explicitly attaches cookies stored by the previous response.
-	meRequest, err := callHandler.DecodeRequest(json.RawMessage(`{
+	// Act: the second step explicitly attaches cookies stored by the previous response.
+	meRequest, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "GET",
 		"path": "/me",
 		"use_cookies": true
@@ -184,8 +188,8 @@ func TestCallHandlerKeepsCookiesInCaseJar(t *testing.T) {
 	meNormalized, err := callHandler.NormalizeResponse(meResponse)
 	require.NoError(t, err)
 
-	// ASSERT: captured cookie attributes are stable and later requests use the stored cookie value.
-	assert.Equal(t, map[string]any{
+	// Assert: captured cookie attributes are stable and later requests use the stored cookie value.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"cookies": map[string]map[string]any{
 			"session_id": {
@@ -198,7 +202,7 @@ func TestCallHandlerKeepsCookiesInCaseJar(t *testing.T) {
 		},
 		"body": map[string]any{"logged_in": true},
 	}, loginNormalized)
-	assert.Equal(t, map[string]any{
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"body": map[string]any{
 			"session": "abc",
@@ -210,9 +214,9 @@ func TestCallHandlerKeepsCookiesInCaseJar(t *testing.T) {
 func TestCallHandlerSetsCSRFHeaderFromCookieJar(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the fixture asks CallHTTP to reuse cookies and copy one cookie value into a CSRF header.
+	// Arrange: the fixture asks CallHTTP to reuse cookies and copy one cookie value into a CSRF header.
 	jar := NewCookieJar()
-	jar.store([]*http.Cookie{{Name: "csrf_token", Value: "token-1"}})
+	jar.store([]*http.Cookie{{Name: "csrf_token", Value: "token-1", Quoted: false, Path: "", Domain: "", Expires: time.Time{}, RawExpires: "", MaxAge: 0, Secure: false, HttpOnly: false, SameSite: 0, Partitioned: false, Raw: "", Unparsed: nil}})
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		cookie, err := request.Cookie("csrf_token")
 		if !assert.NoError(t, err) {
@@ -226,7 +230,7 @@ func TestCallHandlerSetsCSRFHeaderFromCookieJar(t *testing.T) {
 	})
 	harness := newGeneratedHarness(t, handler, jar)
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/mutate",
 		"use_cookies": true,
@@ -234,14 +238,14 @@ func TestCallHandlerSetsCSRFHeaderFromCookieJar(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 
-	// ACT: invoking the request copies the stored cookie value into the configured header.
+	// Act: invoking the request copies the stored cookie value into the configured header.
 	response, err := callHandler.Invoke(t.Context(), harness, request)
 	require.NoError(t, err)
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: the request reached the handler and response normalization stayed unchanged.
-	assert.Equal(t, map[string]any{
+	// Assert: the request reached the handler and response normalization stayed unchanged.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"body":   map[string]any{"ok": true},
 	}, normalized)
@@ -251,23 +255,23 @@ func TestCallHandlerSetsCSRFHeaderFromCookieJar(t *testing.T) {
 func TestCallHandlerRejectsCSRFWithoutCookie(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the fixture requests a CSRF header from an empty per-case cookie jar.
+	// Arrange: the fixture requests a CSRF header from an empty per-case cookie jar.
 	handler := http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		t.Fatal("handler must not be called when CSRF cookie is missing")
 	})
 	harness := newGeneratedHarness(t, handler, NewCookieJar())
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/mutate",
 		"csrf": {"cookie": "csrf_token", "header": "X-CSRF-Token"}
 	}`))
 	require.NoError(t, err)
 
-	// ACT: CallHTTP rejects the fixture before invoking the HTTP handler.
+	// Act: CallHTTP rejects the fixture before invoking the HTTP handler.
 	_, err = callHandler.Invoke(t.Context(), harness, request)
 
-	// ASSERT: the error names the missing cookie so the fixture can be fixed directly.
+	// Assert: the error names the missing cookie so the fixture can be fixed directly.
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "csrf_token")
 }
@@ -276,15 +280,15 @@ func TestCallHandlerRejectsCSRFWithoutCookie(t *testing.T) {
 func TestCallHandlerRejectsCSRFHeaderConflict(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the fixture sets the CSRF header manually and also asks the helper to derive it.
+	// Arrange: the fixture sets the CSRF header manually and also asks the helper to derive it.
 	jar := NewCookieJar()
-	jar.store([]*http.Cookie{{Name: "csrf_token", Value: "token-1"}})
+	jar.store([]*http.Cookie{{Name: "csrf_token", Value: "token-1", Quoted: false, Path: "", Domain: "", Expires: time.Time{}, RawExpires: "", MaxAge: 0, Secure: false, HttpOnly: false, SameSite: 0, Partitioned: false, Raw: "", Unparsed: nil}})
 	handler := http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		t.Fatal("handler must not be called when CSRF header is already set")
 	})
 	harness := newGeneratedHarness(t, handler, jar)
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/mutate",
 		"headers": {"x-csrf-token": "manual-token"},
@@ -292,10 +296,10 @@ func TestCallHandlerRejectsCSRFHeaderConflict(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 
-	// ACT: CallHTTP refuses to overwrite the manually declared header value.
+	// Act: CallHTTP refuses to overwrite the manually declared header value.
 	_, err = callHandler.Invoke(t.Context(), harness, request)
 
-	// ASSERT: the error keeps mismatch tests visible in JSONC fixtures.
+	// Assert: the error keeps mismatch tests visible in JSONC fixtures.
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "X-CSRF-Token")
 }
@@ -304,23 +308,23 @@ func TestCallHandlerRejectsCSRFHeaderConflict(t *testing.T) {
 func TestCallHandlerRejectsCookieReuseWithoutJar(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the harness has an HTTP handler but no cookie jar for cross-step cookie state.
+	// Arrange: the harness has an HTTP handler but no cookie jar for cross-step cookie state.
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusNoContent)
 	})
 	harness := newGeneratedHarness(t, handler, nil)
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "GET",
 		"path": "/me",
 		"use_cookies": true
 	}`))
 	require.NoError(t, err)
 
-	// ACT: invoking with use_cookies requires the harness to expose a CookieJar.
+	// Act: invoking with use_cookies requires the harness to expose a CookieJar.
 	_, err = callHandler.Invoke(context.Background(), harness, request)
 
-	// ASSERT: the error explains the missing per-case cookie state.
+	// Assert: the error explains the missing per-case cookie state.
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "HTTPCookieJar")
 }
@@ -329,9 +333,9 @@ func TestCallHandlerRejectsCookieReuseWithoutJar(t *testing.T) {
 func TestCallHandlerRejectsAmbiguousBody(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the fixture contains two body sources, which would make request bytes ambiguous.
+	// Arrange: the fixture contains two body sources, which would make request bytes ambiguous.
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "POST",
 		"path": "/bad",
 		"body": {"ok": true},
@@ -339,11 +343,11 @@ func TestCallHandlerRejectsAmbiguousBody(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 
-	// ACT: request construction rejects the ambiguous body before calling the HTTP handler.
+	// Act: request construction rejects the ambiguous body before calling the HTTP handler.
 	harness := newGeneratedHarness(t, http.NewServeMux(), nil)
 	_, err = callHandler.Invoke(t.Context(), harness, request)
 
-	// ASSERT: the error points to the mutually exclusive fields.
+	// Assert: the error points to the mutually exclusive fields.
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "body and raw_body are mutually exclusive")
 }
@@ -352,7 +356,7 @@ func TestCallHandlerRejectsAmbiguousBody(t *testing.T) {
 func TestCallHandlerNormalizesTextBody(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the handler returns a non-JSON response body.
+	// Arrange: the handler returns a non-JSON response body.
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "text/plain")
 		_, err := writer.Write([]byte(" plain response \n"))
@@ -360,17 +364,17 @@ func TestCallHandlerNormalizesTextBody(t *testing.T) {
 	})
 	harness := newGeneratedHarness(t, handler, nil)
 	callHandler := NewCallHandler[*generatedHarness]()
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{"method":"GET","path":"/plain"}`))
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{"method":"GET","path":"/plain"}`))
 	require.NoError(t, err)
 
-	// ACT: normalization keeps trimmed text because there is no JSON object to decode.
+	// Act: normalization keeps trimmed text because there is no JSON object to decode.
 	response, err := callHandler.Invoke(t.Context(), harness, request)
 	require.NoError(t, err)
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: the text body can be compared in JSONC fixtures through assert.response.body.
-	assert.Equal(t, map[string]any{
+	// Assert: the text body can be compared in JSONC fixtures through assert.response.body.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"body":   strings.TrimSpace(" plain response \n"),
 	}, normalized)
@@ -380,7 +384,7 @@ func TestCallHandlerNormalizesTextBody(t *testing.T) {
 func TestCallHandlerBodyNormalizerHandlesRawBinaryBody(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the fixture declares response_body settings and the handler returns bytes that are not useful as text.
+	// Arrange: the fixture declares response_body settings and the handler returns bytes that are not useful as text.
 	binaryBody := []byte{0x00, 'x', 0xff, '\n'}
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -409,21 +413,21 @@ func TestCallHandlerBodyNormalizerHandlesRawBinaryBody(t *testing.T) {
 			}, true, nil
 		})
 	callHandler := NewCallHandler[*generatedHarness](WithBodyNormalizer(normalizer))
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "GET",
 		"path": "/file.xlsx",
 		"response_body": {"type": "xlsx", "sheet": "Report"}
 	}`))
 	require.NoError(t, err)
 
-	// ACT: the normalizer replaces the default string conversion with a structured summary.
+	// Act: the normalizer replaces the default string conversion with a structured summary.
 	response, err := callHandler.Invoke(t.Context(), harness, request)
 	require.NoError(t, err)
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: the body is the JSON-safe object returned by the normalizer.
-	assert.Equal(t, map[string]any{
+	// Assert: the body is the JSON-safe object returned by the normalizer.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"body": map[string]any{
 			"type":   "xlsx",
@@ -437,7 +441,7 @@ func TestCallHandlerBodyNormalizerHandlesRawBinaryBody(t *testing.T) {
 func TestCallHandlerBodyNormalizerFallsBackWhenUnhandled(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the normalizer inspects raw bytes but declines ownership of a plain text response.
+	// Arrange: the normalizer inspects raw bytes but declines ownership of a plain text response.
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "text/plain")
 		_, err := writer.Write([]byte(" fallback text \n"))
@@ -452,17 +456,17 @@ func TestCallHandlerBodyNormalizerFallsBackWhenUnhandled(t *testing.T) {
 			return nil, false, nil
 		})
 	callHandler := NewCallHandler[*generatedHarness](WithBodyNormalizer(normalizer))
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{"method":"GET","path":"/plain"}`))
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{"method":"GET","path":"/plain"}`))
 	require.NoError(t, err)
 
-	// ACT: unhandled bodies continue through the existing text fallback.
+	// Act: unhandled bodies continue through the existing text fallback.
 	response, err := callHandler.Invoke(t.Context(), harness, request)
 	require.NoError(t, err)
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: the hook was offered the body, then default normalization produced trimmed text.
-	assert.Equal(t, map[string]any{
+	// Assert: the hook was offered the body, then default normalization produced trimmed text.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"body":   "fallback text",
 	}, normalized)
@@ -472,7 +476,7 @@ func TestCallHandlerBodyNormalizerFallsBackWhenUnhandled(t *testing.T) {
 func TestCallHandlerBodyNormalizerErrorFailsInvoke(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the normalizer rejects the response body contract.
+	// Arrange: the normalizer rejects the response body contract.
 	expectedErr := errors.New("normalize body")
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, err := writer.Write([]byte("bad body"))
@@ -484,13 +488,13 @@ func TestCallHandlerBodyNormalizerErrorFailsInvoke(t *testing.T) {
 		NormalizeHTTPBody(gomock.AssignableToTypeOf(BodyNormalizationContext{})).
 		Return(nil, false, expectedErr)
 	callHandler := NewCallHandler[*generatedHarness](WithBodyNormalizer(normalizer))
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{"method":"GET","path":"/bad"}`))
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{"method":"GET","path":"/bad"}`))
 	require.NoError(t, err)
 
-	// ACT: Invoke returns the normalizer error before response normalization.
+	// Act: Invoke returns the normalizer error before response normalization.
 	_, err = callHandler.Invoke(t.Context(), harness, request)
 
-	// ASSERT: the step fails with the normalizer error so fixtures do not compare invalid summaries.
+	// Assert: the step fails with the normalizer error so fixtures do not compare invalid summaries.
 	require.Error(t, err)
 	assert.ErrorIs(t, err, expectedErr)
 }
@@ -499,7 +503,7 @@ func TestCallHandlerBodyNormalizerErrorFailsInvoke(t *testing.T) {
 func TestCallHandlerBodyNormalizerKeepsCapturedHeadersAndCookies(t *testing.T) {
 	t.Parallel()
 
-	// ARRANGE: the response includes metadata that must stay controlled by capture options.
+	// Arrange: the response includes metadata that must stay controlled by capture options.
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/octet-stream")
 		writer.Header().Set("X-Trace", "trace-2")
@@ -520,7 +524,7 @@ func TestCallHandlerBodyNormalizerKeepsCapturedHeadersAndCookies(t *testing.T) {
 			return map[string]any{"bytes": len(ctx.Body)}, true, nil
 		})
 	callHandler := NewCallHandler[*generatedHarness](WithBodyNormalizer(normalizer))
-	request, err := callHandler.DecodeRequest(json.RawMessage(`{
+	request, err := callHandler.DecodeRequest(jsontext.Value(`{
 		"method": "GET",
 		"path": "/file.bin",
 		"capture_headers": ["X-Trace"],
@@ -528,14 +532,14 @@ func TestCallHandlerBodyNormalizerKeepsCapturedHeadersAndCookies(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 
-	// ACT: body normalization runs in the same CallHTTP path as header and cookie capture.
+	// Act: body normalization runs in the same CallHTTP path as header and cookie capture.
 	response, err := callHandler.Invoke(t.Context(), harness, request)
 	require.NoError(t, err)
 	normalized, err := callHandler.NormalizeResponse(response)
 	require.NoError(t, err)
 
-	// ASSERT: captured metadata keeps the original response values while the body uses the hook result.
-	assert.Equal(t, map[string]any{
+	// Assert: captured metadata keeps the original response values while the body uses the hook result.
+	assertResponse(t, map[string]any{
 		"status": http.StatusOK,
 		"headers": map[string][]string{
 			"X-Trace": {"trace-2"},
@@ -551,4 +555,12 @@ func TestCallHandlerBodyNormalizerKeepsCapturedHeadersAndCookies(t *testing.T) {
 		},
 		"body": map[string]any{"bytes": 2},
 	}, normalized)
+}
+
+// assertResponse compares both sides in the core's canonical JSON representation.
+func assertResponse(t *testing.T, want, got any) {
+	t.Helper()
+	expected, err := itestkit.NormalizeJSONValue(want)
+	require.NoError(t, err)
+	assert.Equal(t, expected, got)
 }

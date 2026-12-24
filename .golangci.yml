@@ -126,10 +126,7 @@ linters:
   exclusions:
     generated: lax
     rules:
-      # These fixtures rely on zero-valued cookie attributes and filesystem metadata.
-      - linters: [exhaustruct_v5]
-        path: (^|/)httpserver/handler_test\.go$
-        text: '^http\.Cookie is missing fields '
+      # These fixtures rely on zero-valued filesystem metadata.
       - linters: [exhaustruct_v5]
         path: (^|/)loader_test\.go$
         text: '^fstest\.MapFile is missing fields '

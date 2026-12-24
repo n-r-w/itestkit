@@ -1,0 +1,10 @@
+{
+  // Both stateful presets are allowed in ordinary action steps.
+  "name": "open stream and observe state",
+  "steps": [
+    {"id":"open","kind":"action","handler":"OpenSSE","request":{"name":"feed","request":{"method":"GET","path":"/events"}}},
+    {"id":"wait","kind":"action","handler":"WaitForHTTPState","request":{"stream":"feed","request":{"method":"GET","path":"/state"},"expect":{"body":{"ready":true}}}},
+    {"id":"close","kind":"cleanup","handler":"CloseSSE","request":{"name":"feed"}}
+  ],
+  "assert":{"code":"OK","response_from_step":"wait","response":{"status":200,"body":{"ready":true}}}
+}
