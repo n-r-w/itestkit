@@ -1,0 +1,29 @@
+{
+  // Write an ID above float64's exact integer range and wait until it becomes visible.
+  "name": "SQL inspection retries until the inserted row is visible",
+  "steps": [
+    {
+      "id": "insert",
+      "kind": "action",
+      "handler": "ExecSQL",
+      "request": { "sql": "INSERT INTO records (id, amount) VALUES (?, ?)", "args": [9007199254740993, "12.3400"] },
+      "expect": { "rows_affected": 1 }
+    },
+    {
+      "id": "observe",
+      "kind": "await",
+      "handler": "QuerySQL",
+      "request": { "sql": "SELECT id, amount FROM records WHERE id = ?", "args": [9007199254740993] },
+      "expect": { "rows": [{ "id": 9007199254740993, "amount": "12.3400" }] },
+      "retry": { "timeout_ms": 1000, "interval_ms": 1, "max_attempts": 2 }
+    },
+    {
+      // A template feeds the exact ID returned by the successful attempt back into SQL.
+      "id": "read-column",
+      "kind": "verify",
+      "handler": "QuerySQL",
+      "request": { "sql": "SELECT amount FROM records WHERE id = ?", "args": ["{{steps.observe.response.rows.0.id}}"], "format": "column" }
+    }
+  ],
+  "assert": { "code": "OK", "response_from_step": "read-column", "response": { "values": ["12.3400"] } }
+}
