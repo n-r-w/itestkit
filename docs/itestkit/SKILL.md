@@ -1,6 +1,6 @@
 ---
 name: itestkit
-description: "Applies when writing, changing, or reviewing itestkit v2 integration tests, including their JSONC fixtures, harnesses, and handlers."
+description: "Applies when writing, changing, or reviewing Go JSONC integration tests using github.com/n-r-w/itestkit/v2, including fixtures, harnesses, and handlers."
 metadata:
   version: "2.0"
 ---
@@ -9,45 +9,69 @@ metadata:
 
 Paths in this skill are relative to this skill's directory.
 
-<guidelines>
-1. Use Go 1.27+ and `github.com/n-r-w/itestkit/v2`. The loader discovers `*.jsonc` recursively in sorted path order, strips comments, and rejects unknown fixture fields, trailing commas, and trailing data. A source wrapped by `testcalendar` preprocesses comments and trailing commas with `hujson`.
-2. Give each case a unique nonblank `name` and nonempty `steps`. `description` and `labels` are optional metadata. Each step needs `id`, `kind`, `handler`, and `request`. Step IDs are unique within the case and cannot contain `.`. Supported kinds: `prepare`, `action`, `publish`, `await`, `verify`, `cleanup`.
-3. Put response assertions in `expect` with optional `expect_mode` (`exact` by default or `partial`). `"expect": null` asserts JSON null; omitting `expect` makes no response check. `expect_mode` is invalid without `expect`. Alternatively, use `expect_error` with a non-success `code` parsed by the load-time codec and an optional `message_contains` substring. The two forms are mutually exclusive and neither is allowed on `cleanup`. Matching `expect_error` consumes the invocation error, produces no output, and permits later steps to run.
-4. Only raw invocation errors can satisfy an error expectation. A top-level non-success `assert.code` matches only an unconsumed raw invocation error and may use `message_contains`. Framework/input failures, expectation mismatches, retry exhaustion, and cleanup failures are fatal independently of expected status. After failure, remaining non-cleanup steps stop; cleanup still runs in declared order.
-5. For `await` use fixture `retry` or a loader default via `WithDefaultAwaitRetry`. A fixture block replaces the default; supply positive `timeout_ms` and `interval_ms` and optionally positive `max_attempts`. Without a cap, the timeout bounds attempts. Response expectations retry invocation errors and mismatches; error expectations retry success or a mismatched invocation error. Invalid templates, decoding, normalization, or invalid matcher definitions are not retryable. Only expectation-free awaits can make a final probe after the deadline if the parent is still active and the attempt budget allows it.
-6. Omit top-level `assert` if at least one step has an expectation; the case then expects successful completion. Explicit `null` and `{}` are invalid. If `assert` is present, give it `code`. A success assertion without `response` requires a step expectation and forbids `response_mode`, `response_from_step`, and `message_contains`. With `response`, select a target via `response_from_step` or use the last output-producing `action`; an `expect_error` step cannot be the target. An explicit `"response": null` asserts JSON null.
-7. For both `expect` and `assert.response`, `exact` checks complete responses. Static exact expectations without matchers go through the handler decoder at load time; templated exact expectations resolve at runtime, and matchers are materialized against actual JSON before handler decoding and normalization. `partial` compares against the canonical JSON projection without handler decoding; object keys form a recursive subset. In both modes arrays are ordered with equal length unless a matcher changes that rule, and number equality is lexical.
-8. Use `{{steps.<id>.response}}` or `{{steps.<id>.response.<path>}}` in string values of requests, step response expectations, and `assert.response`. Paths traverse fields and zero-based array indices. A single token (with optional surrounding whitespace) preserves the JSON type; inline or adjacent tokens accept only strings, numbers, and booleans. Missing outputs or paths and malformed tokens fail; unrelated braces remain literal. Escape the prefix as `\{\{steps.` in decoded text (`\\{\\{steps.` in a JSONC string). Substituted data is not re-scanned as templates or interpreted as matcher syntax. Fixture-authored matcher arguments can interpolate; regex text is not automatically escaped.
-9. Successful outputs are snapshotted as `Invoke → NormalizeResponse → NormalizeJSONValue`. Templates, comparisons, and response dumps use the canonical JSON projection. Preserve any fields that templates consume and put derived values in sibling fields. For an exact expectation against a derived JSON view that cannot round-trip through the protocol decoder, use `DecodeExpectedJSON` for `DecodeExpectedResponse` (the `JSONHandler` default).
-</guidelines>
+<fixture_rules>
+1. Target Go 1.27+ and `github.com/n-r-w/itestkit/v2`.
+2. Fixture loading discovers `*.jsonc` recursively in sorted path order, strips comments, and rejects unknown fields, trailing commas, and trailing data; wrapping a source with `testcalendar` preprocesses comments and trailing commas via `hujson`.
+3. Every case requires a unique nonblank `name` and nonempty `steps`; `description` and `labels` are optional metadata.
+4. Every step requires `id`, `kind`, `handler`, and `request`:
+   1) Step IDs are unique within a case and cannot contain `.`.
+   2) Supported step kinds are `prepare`, `action`, `publish`, `await`, `verify`, and `cleanup`.
+5. Step expectations use either `expect` or `expect_error`, never both, and neither is allowed on `cleanup`:
+   1) `expect` checks the step's normalized response using optional `expect_mode` (`exact` by default, or `partial`); `"expect": null` asserts JSON null, omitting `expect` skips response checking, and `expect_mode` without `expect` is invalid.
+   2) `expect_error` requires a non-success `code` accepted by the load-time status codec and supports optional `message_contains`; a matching error consumes the raw invocation error, produces no step output, and allows later steps to run.
+6. Error provenance separates service errors from framework and harness failures:
+   1) Only raw handler invocation errors can satisfy `expect_error` or a top-level non-success `assert.code` (which matches only an unconsumed invocation error and supports optional `message_contains`).
+   2) Fixture decode failures, invalid templates, invalid matchers, expectation mismatches, retry exhaustion, and cleanup failures are fatal regardless of expected status.
+   3) After any fatal step failure, remaining non-cleanup steps stop while `cleanup` steps still run in declared order.
+7. `await` steps require either a fixture `retry` object or a loader default set with `WithDefaultAwaitRetry`:
+   1) A fixture `retry` object replaces the loader default; supply positive `timeout_ms` and `interval_ms`, plus optional positive `max_attempts` (omitting it lets the timeout bound attempts).
+   2) `await` with `expect` retries invocation errors and response mismatches; `await` with `expect_error` retries success and mismatched invocation errors.
+   3) Invalid templates, request decoding failures, normalization errors, and invalid matcher definitions fail immediately without retrying.
+   4) Only expectation-free `await` steps may execute a final probe after the deadline when the parent context is still active and attempt budget remains.
+8. Top-level `assert` controls case-level status and final response checks:
+   1) Omit `assert` when at least one step defines an expectation; the case then expects successful completion.
+   2) Explicit `"assert": null` and `"assert": {}` are invalid; whenever `assert` is present, `code` is required.
+   3) A success `assert` without `response` requires at least one step expectation and forbids `response_mode`, `response_from_step`, and `message_contains`.
+   4) When `assert.response` is present, target a specific step via `response_from_step` or default to the last output-producing `action` (an `expect_error` step cannot be targeted); `"response": null` asserts JSON null.
+9. Response comparison uses canonical JSON projection and lexical number equality (`1 != 1.0`):
+   1) In `exact` mode, static expectations without matchers decode through the handler's `DecodeExpectedResponse` at load time; templated expectations resolve at runtime, and matchers materialize against actual JSON before handler decoding and normalization.
+   2) In `partial` mode, comparison runs directly against the canonical JSON projection without handler decoding, treating object keys as a recursive subset.
+   3) In both modes, arrays require equal length in order unless a matcher overrides array matching.
+10. Output snapshots and template interpolation share the normalized projection (`Invoke` -> `NormalizeResponse` -> `NormalizeJSONValue`):
+    1) Reference prior outputs in string values of `request`, `step.expect`, and `assert.response` using `{{steps.<id>.response}}` or `{{steps.<id>.response.<path>}}` (field names and zero-based array indices).
+    2) A standalone token (allowing surrounding whitespace) preserves its JSON type; inline or adjacent tokens accept only strings, numbers, and booleans.
+    3) Missing outputs, missing paths, and malformed tokens fail; unrelated braces stay literal; escape the prefix as `\{\{steps.` in decoded text (`\\{\\{steps.` in JSONC).
+    4) Substituted values are not re-scanned as templates or parsed as matcher syntax; fixture-authored matcher arguments may interpolate values (regex text is not auto-escaped).
+    5) Keep fields consumed by downstream templates intact when normalizing responses and place derived fields beside them; use `DecodeExpectedJSON` for `DecodeExpectedResponse` (the `JSONHandler` default) when an exact expectation compares a derived view that cannot round-trip through a protocol decoder.
+</fixture_rules>
 
 <matchers>
-Matchers are fixture-authored single-key objects. Other dollar-prefixed objects are literal JSON. These are the supported matchers in both modes unless noted:
+Matchers are fixture-authored single-key objects; all other `$`-prefixed objects are treated as literal JSON. Supported matchers (valid in both `exact` and `partial` modes unless noted):
 
-- `$present: true`: an object field exists, even if its value is null.
-- `$absent: true`: an object field is missing; partial mode only.
-- `$not_empty: true`: a string, array, or object is nonempty; whitespace counts.
+- `$present: true`: an object field exists, even when its value is `null`.
+- `$absent: true`: an object field is absent (`partial` mode only).
+- `$not_empty: true`: a string, array, or object is nonempty (whitespace counts as nonempty).
 - `$matches: "pattern"`: a string matches a Go regular expression.
-- `$rfc3339: true`: a string is an RFC3339 timestamp.
+- `$rfc3339: true`: a string is a valid RFC3339 timestamp.
 - `$same_instant: "timestamp"`: an RFC3339 string represents the same instant.
-- `$contains: "text"`: a string contains a literal substring.
-- `$not_contains`: a string contains none of the specified literal substrings. Supply a string or a nonempty array of strings.
-- `$unordered: [...]`: an array has the same length and every expected item matches a distinct actual item in any order.
-- `$contains_items: [...]`: like `$unordered`, but extra actual items are allowed.
-- `$json`: a string holds one valid JSON value that matches the argument recursively in the active mode.
+- `$contains: "text"`: a string contains the exact literal substring.
+- `$not_contains`: a string contains none of the specified literal substrings (accepts a string or a nonempty string array).
+- `$unordered: [...]`: an array has identical length and every expected item matches a distinct actual item in any order.
+- `$contains_items: [...]`: an array contains distinct items matching every expected item in any order (extra actual items allowed).
+- `$json`: a string contains one valid JSON value matching the argument recursively in the active mode.
 </matchers>
 
-<requirements>
-1. Embed cases with `embed.FS` and load them with `LoadCases` so test binaries can find their fixtures.
-2. Drive setup, calls, and response checks from JSONC. Put expected values on the step that produces them or in `assert.response`, not in both. Prefer exact full API responses; use partial assertions only when the project allows them and the selected fields prove the scenario. Match dynamic fields by the strongest applicable invariant in <matchers>.
-3. Follow the consuming project's layout. Group fixtures by feature, organize Go suite code by responsibility, and comment the case scenario and non-obvious steps.
-4. For calendar macros, wrap the source with `testcalendar.New().WrapSource(source)` before loading it. When the system under test uses its own clock, inject `testcalendar.FixedNow()` there too. See <testcalendar> in `assets/components.md`.
-5. Follow the consuming project's convention for isolating Docker-dependent tests, such as a separate `integration` build tag.
-6. Use `ITESTKIT_RESPONSE_DUMP` to inspect normalized structure, not to derive expected values. Calculate assertions independently from requirements and invariants.
-</requirements>
+<authoring_rules>
+1. Embed fixtures with `embed.FS` and load them with `LoadCases` (or `LoadCasesFromSources` for multiple roots) unless the consuming repository uses another fixture-source convention such as generated `fstest.MapFS` cases.
+2. Drive setup, operations, and assertions from JSONC, placing response expectations either on the producing step or in `assert.response`, not both.
+3. Prefer exact full-response assertions; use `partial` mode when the repository permits it and the selected fields verify the scenario, matching dynamic values with the strongest invariant in `<matchers>`.
+4. Match the consuming repository's suite layout, group fixtures by feature, organize Go harness code by responsibility, and comment the case scenario and non-obvious steps.
+5. Wrap the case source with `testcalendar.New().WrapSource(source)` for calendar macros and inject `testcalendar.FixedNow()` into any system clock under test.
+6. Isolate Docker-dependent integration suites using the consuming repository's convention (for example, an `integration` build tag).
+7. Use `ITESTKIT_RESPONSE_DUMP` only to inspect normalized response structure; derive expected values independently from requirements and invariants (see `assets/go-api.md` for dump selection rules).
+</authoring_rules>
 
-<fixtures>
-Minimal JSONC case:
+<minimal_fixture>
 ```jsonc
 {
   "name": "health check ok",
@@ -63,48 +87,28 @@ Minimal JSONC case:
   ]
 }
 ```
-</fixtures>
+</minimal_fixture>
 
-<minimal_example>
-Use `SuiteCaseHarnessFactory[SC, C]` for case-local resources and `SuiteLifecycle[SC]` for shared resources. Use `NoopLifecycle()` (a `SuiteLifecycle[struct{}]`) when only the case harness needs setup. See [the custom example](examples/custom) or [the gRPC example](examples/grpc) for complete wiring.
+<references>
+Load supporting references and examples on demand when wiring Go code or specific presets:
 
-```go
-cases, err := itestkit.LoadCases(source, "cases", registry)
-if err != nil {
-    t.Fatal(err)
-}
-itestkit.RunCases(t, cases, itestkit.NoopLifecycle(), caseFactory)
-```
-
-- `LoadCases[C]` returns `([]Case[C], error)`. For multiple roots, use `LoadCasesFromSources(registry, sources, opts...)` with `[]SourceRoot` (fields `Name`, `Source`, `RootDir`). The source order is preserved; paths sort within each source. Empty sources are allowed but the union must contain a case, and case names must be unique across the union.
-- Load options: `WithStatusCodec(codec)` controls fixture status parsing and the stored `Case.SuccessCode`. `WithDefaultAwaitRetry(itestkit.AwaitRetry{TimeoutMS: 3000, IntervalMS: 20})` sets a default, with zero `MaxAttempts` meaning no attempt cap. Run option `WithErrorInspector(inspector)` classifies errors with `FromError(error) (code, message string, ok bool)`. The default for both contracts is `AlwaysOKStatus()`, which accepts `OK` and recognizes no errors.
-- `WithCaseSkip(func(itestkit.CaseInfo) (bool, string))` skips before case-harness creation. `CaseInfo` exposes `Name`, `SourcePath`, `Description`, and `Labels`. Filter loaded cases before `RunCases` if you need to avoid suite setup.
-- Prefer `JSONHandler(fn)` for `func(context.Context, C, Req) (Resp, error)` or `BindComponent(extract, fn)` for `extract func(C) Sub` and `fn func(Sub, context.Context, Req) (Resp, error)`. Put static handlers in `NewMapRegistry(map[string]itestkit.Handler[C]{...})` and combine registries via `ComposeRegistries`, which rejects duplicate names. A handler can implement `StepKindValidator.ValidateStepKind(itestkit.StepKind) error`.
-- Use `encoding/json/jsontext.Value` for raw JSON. `DecodeStrictJSON(raw, target)` rejects unknown members and trailing data. `DecodeExpectedJSON(raw)` and `NormalizeJSONValue(value)` produce canonical trees with `JSONNumber` values instead of lossy float conversions. Use `ValidateExpectedJSON(expected, mode)` to validate matcher definitions and `MatchExpectedJSON(expected, actual, mode)` to compare using `MatchModeExact` or `MatchModePartial`.
-- Run options include `WithContinueOnFailure()`, `WithParallelCases()`, `WithParallelismLimit(n)`, and `WithParallelismLimiter(limiter)`. For concurrent runs, share one `NewParallelismLimiter(n)`; it takes precedence over a per-run limit. Fail-fast cancellation affects only the failing run.
-- `ITESTKIT_RESPONSE_DUMP="case name"` selects one case, disables parallel execution, and substitutes a dump for the top-level response comparison, not for step expectations or status checks. It reports the normalized response between dump markers. If `response_from_step` is set, that output must exist. Otherwise it selects the last output-producing action, falling back to the last output-producing non-cleanup step. Without a qualifying output it reports an error.
-</minimal_example>
-
-<component_guides>
-Read `assets/components.md` for preset fixture fields, normalized responses, and diagnostics when wiring external calls, inbound HTTP/SSE, outbound HTTP mocks, SQL, broker-neutral queues, Kafka, gRPC, or calendar macros.
-</component_guides>
-
-<examples>
-Before planning to use `itestkit`, read the examples closest to your case:
-1. [Simple gRPC client](examples/grpc)
-2. [Custom itestkit implementation](examples/custom)
-3. [Inbound queue publishing](examples/queue/inbound)
-4. [Kafka outbound producer preset (Docker)](examples/queue/outbound)
-5. [Outbound HTTP mock](examples/httpmock)
-6. [Synchronous external API call](examples/extapisync)
-7. [Calendar macros and fixed application clock](examples/bookingcalendar)
-8. [Asynchronous external API call](examples/extapiasync)
-9. [Synchronous external gRPC API call](examples/extapigrpcsync)
-10. [Service with gRPC, external APIs, and a database](examples/real)
-11. [Adapter-style external gRPC call (target and dial options)](examples/extapigrpcadapter)
-12. [Inbound HTTP handler](examples/httpkit)
-13. [SQL execution and query assertions](examples/sqlcheck)
-14. [Kafka inbound topic provisioning and publishing (Docker)](examples/queue/inbound/kafka)
-</examples>
+- Go loader, runner, handler, JSON helper, parallelism, and `ITESTKIT_RESPONSE_DUMP` reference: `assets/go-api.md`.
+- Preset contracts for external APIs, `httpkit` (HTTP/SSE/wait), `httpmock`, `sqlcheck`, `queue/itest`, `queue/kafka/v2`, `grpc/v2`, and `testcalendar`: `assets/components.md`.
+- Working examples by scenario:
+  1) Simple gRPC client: `examples/grpc`.
+  2) Custom handlers, matchers, and templates: `examples/custom`.
+  3) Inbound HTTP and live wire capture: `examples/httpkit`.
+  4) Outbound HTTP mocks (single and multi-target): `examples/httpmock`.
+  5) SQL execution and query assertions: `examples/sqlcheck`.
+  6) Broker-neutral inbound queue (in-memory): `examples/queue/inbound`.
+  7) Kafka inbound topic provisioning and publishing (Docker): `examples/queue/inbound/kafka`.
+  8) Kafka outbound producer verification (Docker): `examples/queue/outbound`.
+  9) Calendar macros and fixed application clock: `examples/bookingcalendar`.
+  10) Synchronous external API call: `examples/extapisync`.
+  11) Asynchronous external API call: `examples/extapiasync`.
+  12) Synchronous external gRPC API call: `examples/extapigrpcsync`.
+  13) Adapter-style external gRPC call (target and dial options): `examples/extapigrpcadapter`.
+  14) Multi-layer service with gRPC, external APIs, and persistence: `examples/real`.
+</references>
 
 </itestkit_usage>
