@@ -54,23 +54,20 @@ func (mr *MockmessageWriterMockRecorder) Close() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Close", reflect.TypeOf((*MockmessageWriter)(nil).Close))
 }
 
-// WriteMessages mocks base method.
-func (m *MockmessageWriter) WriteMessages(ctx context.Context, msgs ...harnessMessage) error {
+// SendMessage mocks base method.
+func (m *MockmessageWriter) SendMessage(ctx context.Context, message harnessMessage) (int32, int64, error) {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx}
-	for _, a := range msgs {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "WriteMessages", varargs...)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret := m.ctrl.Call(m, "SendMessage", ctx, message)
+	ret0, _ := ret[0].(int32)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
 }
 
-// WriteMessages indicates an expected call of WriteMessages.
-func (mr *MockmessageWriterMockRecorder) WriteMessages(ctx any, msgs ...any) *gomock.Call {
+// SendMessage indicates an expected call of SendMessage.
+func (mr *MockmessageWriterMockRecorder) SendMessage(ctx, message any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx}, msgs...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteMessages", reflect.TypeOf((*MockmessageWriter)(nil).WriteMessages), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SendMessage", reflect.TypeOf((*MockmessageWriter)(nil).SendMessage), ctx, message)
 }
 
 // MockmessageReader is a mock of messageReader interface.

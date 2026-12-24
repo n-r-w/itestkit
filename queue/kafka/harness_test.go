@@ -2,10 +2,13 @@ package kafka
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/n-r-w/itestkit/v2/queue/itest"
 	"github.com/n-r-w/itestkit/v2/queue/probe"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -37,11 +40,17 @@ func newTestHarness(
 func TestHarness_ResolveTopic(t *testing.T) {
 	t.Parallel()
 
-	harness := newTestHarness(nil, normalizeNamespace("case-a"), nil, nil, nil, nil)
-	require.Equal(t, "case-a-orders", harness.ResolveTopic("orders"))
-
+	// Arrange
+	harness := newTestHarness(nil, "case-a", nil, nil, nil, nil)
 	harnessWithoutNamespace := newTestHarness(nil, "", nil, nil, nil, nil)
-	require.Equal(t, "orders", harnessWithoutNamespace.ResolveTopic("orders"))
+
+	// Act
+	isolated := harness.ResolveTopic("orders")
+	unscoped := harnessWithoutNamespace.ResolveTopic("orders")
+
+	// Assert
+	require.Equal(t, "case-a.orders", isolated)
+	require.Equal(t, "orders", unscoped)
 }
 
 // TestNormalizeNamespace checks case namespace normalization for a safe topic-prefix.
@@ -50,34 +59,30 @@ func TestNormalizeNamespace(t *testing.T) {
 
 	require.Empty(t, normalizeNamespace("   "))
 	require.Equal(t, "case-a-orders", normalizeNamespace("Case A / Orders"))
-	require.Equal(t, "suite__case-1", normalizeNamespace("suite__case#1"))
+	require.Equal(t, "suite-case-1", normalizeNamespace("suite__case#1"))
 }
 
-// TestHarness_PublishRawAndVerifyFlow checks the publication and verify flow via gomock reader/writer.
-func TestHarness_PublishRawAndVerifyFlow(t *testing.T) {
+// TestHarness_PublishAndVerifyFlow checks publication metadata and verification of the same record.
+func TestHarness_PublishAndVerifyFlow(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	writer := NewMockmessageWriter(ctrl)
 	reader := NewMockmessageReader(ctrl)
 
-	written := make([]harnessMessage, 0, 1)
-	writer.EXPECT().WriteMessages(gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
-		func(_ context.Context, messages ...harnessMessage) error {
-			written = append(written, messages...)
-			return nil
-		},
-	)
-
-	readerMessages := []harnessMessage{
-		{
-			Topic:   "case-a-orders",
-			Offset:  1,
-			Key:     nil,
-			Value:   []byte(`{"event":"created","order_id":"100"}`),
-			Headers: nil,
-		},
+	key := ""
+	payload := jsontext.Value(`{"event":"created","order_id":9007199254740993}`)
+	physical := "case-a.orders"
+	record := harnessMessage{
+		Topic: physical, Key: []byte{}, Value: payload,
+		Headers: []harnessHeader{{Key: "x-flow", Value: []byte("itest")}}, Offset: 0,
 	}
+	writer.EXPECT().SendMessage(gomock.Any(), record).Return(int32(2), int64(1), nil)
+
+	observed := record
+	observed.Offset = 1
+	readerMessages := []harnessMessage{observed}
 	reader.EXPECT().FetchMessage(gomock.Any()).AnyTimes().DoAndReturn(
 		func(_ context.Context) (harnessMessage, error) {
 			if len(readerMessages) == 0 {
@@ -99,31 +104,30 @@ func TestHarness_PublishRawAndVerifyFlow(t *testing.T) {
 		func(_ string) (messageReader, error) { return reader, nil },
 	)
 
-	key := "k-100"
-	err := harness.PublishRaw(t.Context(), PublishMessage{
-		Topic:   "orders",
-		Key:     &key,
-		Headers: map[string]string{"x-flow": "itest"},
-		Payload: []byte(`{"event":"created","order_id":"100"}`),
-	})
-	require.NoError(t, err)
-	require.Len(t, written, 1)
-	require.Equal(t, "case-a-orders", written[0].Topic)
-
-	err = harness.PlanOutbound(t.Context(), probe.OutboundExpectation{
+	// Act
+	err := harness.PlanOutbound(t.Context(), probe.OutboundExpectation{
 		Topic:         "orders",
-		Key:           nil,
-		Headers:       nil,
-		HeadersMode:   "",
+		Key:           &key,
+		Headers:       map[string]string{"x-flow": "itest"},
+		HeadersMode:   probe.HeadersModeExact,
 		ExpectedCount: 1,
-		Payload:       nil,
-		PayloadSubset: []byte(`{"event":"created"}`),
-		Ordering:      "",
+		Payload:       payload,
+		PayloadSubset: nil,
+		Ordering:      probe.OrderingStrict,
 	})
 	require.NoError(t, err)
-
-	result, err := harness.VerifyOutbound(t.Context())
+	published, err := harness.PublishMessage(t.Context(), itest.PublishRequest{
+		Topic: "orders", Key: &key, Headers: map[string]string{"x-flow": "itest"}, Payload: payload, RawPayload: nil,
+	})
 	require.NoError(t, err)
+	result, err := harness.VerifyOutbound(t.Context())
+
+	// Assert
+	require.NoError(t, err)
+	require.Equal(t, itest.PublishResult{
+		Topic: "orders", Partition: new(int32(2)), Offset: new(int64(1)),
+		Metadata: map[string]any{"physical_topic": physical},
+	}, published)
 	require.Equal(t, 1, result.MatchedCount)
 	require.Len(t, result.ObservedMessages, 1)
 	require.Equal(t, "orders", result.ObservedMessages[0].Topic)
@@ -173,17 +177,28 @@ func TestHarness_AwaitZeroExpectedCountWindow(t *testing.T) {
 // TestHarness_CleanupBroker checks the release of reader/writer resources.
 func TestHarness_CleanupBroker(t *testing.T) {
 	t.Parallel()
+	// Arrange
 	ctrl := gomock.NewController(t)
 	writer := NewMockmessageWriter(ctrl)
 	reader := NewMockmessageReader(ctrl)
-
-	writer.EXPECT().Close().Times(1).Return(nil)
-	reader.EXPECT().Close().Times(1).Return(nil)
-
+	readerErr := errors.New("reader failed to close")
+	writerErr := errors.New("writer failed to close")
+	writer.EXPECT().Close().Return(writerErr)
+	reader.EXPECT().Close().Return(readerErr)
 	harness := newTestHarness(nil, "", writer, reader, nil, nil)
 
+	// Act
 	err := harness.CleanupBroker(t.Context())
-	require.NoError(t, err)
+	secondErr := harness.CleanupBroker(t.Context())
+	_, publishErr := harness.PublishMessage(t.Context(), itest.PublishRequest{
+		Topic: "orders", Key: nil, Headers: nil, Payload: jsontext.Value(`null`), RawPayload: nil,
+	})
+
+	// Assert
+	require.ErrorIs(t, err, readerErr)
+	require.ErrorIs(t, err, writerErr)
+	require.NoError(t, secondErr)
+	require.ErrorIs(t, publishErr, errBrokerClosed)
 }
 
 // TestHarness_RequirePlanErrors checks for errors when calling await/verify without PlanOutbound.

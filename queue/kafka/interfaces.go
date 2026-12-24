@@ -8,22 +8,30 @@ import (
 
 // harnessHeader describes the kafka message header in transport-agnostic format.
 type harnessHeader struct {
-	Key   string
+	// Key is the header name.
+	Key string
+	// Value is the unencoded header content.
 	Value []byte
 }
 
 // harnessMessage describes a kafka message in the transport-agnostic harness format.
 type harnessMessage struct {
-	Topic   string
-	Key     []byte
-	Value   []byte
+	// Topic is the physical Kafka topic.
+	Topic string
+	// Key is nil when absent and otherwise contains the record key bytes.
+	Key []byte
+	// Value contains the raw record body.
+	Value []byte
+	// Headers contains the record attributes.
 	Headers []harnessHeader
-	Offset  int64
+	// Offset is populated for consumed records.
+	Offset int64
 }
 
 // messageWriter describes the minimal Kafka producer contract for harness.
 type messageWriter interface {
-	WriteMessages(ctx context.Context, msgs ...harnessMessage) error
+	// SendMessage publishes one record and returns its Kafka position.
+	SendMessage(ctx context.Context, message harnessMessage) (partition int32, offset int64, err error)
 	Close() error
 }
 

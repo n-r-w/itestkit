@@ -1,14 +1,16 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -17,22 +19,40 @@ import (
 )
 
 const (
-	pollBatchTimeout     = 50 * time.Millisecond
+	// pollBatchTimeout bounds the wait for each subsequent observed record.
+	pollBatchTimeout = 50 * time.Millisecond
+	// saramaNetworkTimeout bounds the Kafka network operations.
 	saramaNetworkTimeout = 5 * time.Second
-	namespaceJoiner      = "-"
+	// namespaceJoiner separates physical namespaces from logical topics and cannot occur in a namespace.
+	namespaceJoiner = "."
 )
+
+// caseSequence gives each harness in this process a distinct namespace, even on a shared broker.
+var caseSequence atomic.Uint64 //nolint:gochecknoglobals // Namespace allocation spans independent suites.
+
+// errBrokerClosed reports an attempted operation on a cleaned-up harness.
+var errBrokerClosed = errors.New("kafka harness is closed")
+
+// errAmbiguousPayload rejects competing JSON and raw bodies.
+var errAmbiguousPayload = errors.New("payload and raw_payload cannot both be set")
 
 // PublishMessage describes the message data to be sent to Kafka.
 type PublishMessage struct {
-	Topic   string
-	Key     *string
+	// Topic is the logical destination.
+	Topic string
+	// Key distinguishes an absent key from an empty key.
+	Key *string
+	// Headers are record attributes.
 	Headers map[string]string
+	// Payload contains bytes to send verbatim.
 	Payload []byte
 }
 
 // Harness implements outbound checks and publishing via Kafka for a single case.
 type Harness struct {
-	brokers       []string
+	// brokers holds the bootstrap addresses used for admin and reader connections.
+	brokers []string
+	// caseNamespace is the unique prefix of all physical topics for this case.
 	caseNamespace string
 
 	writer messageWriter
@@ -41,15 +61,76 @@ type Harness struct {
 	ensureTopicFn func(ctx context.Context, topic string) error
 	newReaderFn   func(topic string) (messageReader, error)
 
-	mu       sync.Mutex
-	plan     *probe.OutboundExpectation
+	// mu serializes publish, observe and cleanup operations.
+	mu sync.Mutex
+	// plan is the expectation for the active physical topic.
+	plan *probe.OutboundExpectation
+	// observed stores records received since the current plan was installed.
 	observed []probe.Message
 }
 
-// compileTimeHarnessCheck confirms the implementation of outbound harness contracts.
+var _ itest.InboundHarness = (*Harness)(nil)
 var _ itest.OutboundHarness = (*Harness)(nil)
 
-// NewHarness creates a case-level helper with producer and consumer for outbound scenarios.
+// EnsureTopics provisions topics before consumer startup and maps each trimmed
+// logical name to its physical topic. An error does not roll back earlier topics.
+func (harness *Harness) EnsureTopics(ctx context.Context, logicalNames ...string) (map[string]string, error) {
+	topics := make(map[string]string, len(logicalNames))
+	for _, name := range logicalNames {
+		logical := strings.TrimSpace(name)
+		if _, ok := topics[logical]; ok {
+			continue
+		}
+		physical, err := harness.ensureLogicalTopic(ctx, logical)
+		if err != nil {
+			return nil, err
+		}
+		topics[logical] = physical
+	}
+	return topics, nil
+}
+
+// ensureLogicalTopic is the common provisioning path for publish, plan and explicit setup.
+func (harness *Harness) ensureLogicalTopic(ctx context.Context, logical string) (string, error) {
+	if logical == "" {
+		return "", errors.New("topic is required")
+	}
+	physical := harness.ResolveTopic(logical)
+	if err := harness.ensureTopicFn(ctx, physical); err != nil {
+		return "", fmt.Errorf("ensure topic %q: %w", physical, err)
+	}
+	return physical, nil
+}
+
+// PublishMessage sends a fixture record and reports its Kafka position. Payload
+// and RawPayload are mutually exclusive. If neither is set, the record has a
+// null Kafka value. Context cancellation may leave publication indeterminate.
+func (harness *Harness) PublishMessage(ctx context.Context, req itest.PublishRequest) (itest.PublishResult, error) {
+	payload := []byte(req.Payload)
+	if req.RawPayload != nil {
+		if req.Payload != nil {
+			return itest.PublishResult{}, errAmbiguousPayload
+		}
+		payload = []byte(*req.RawPayload)
+	}
+	return harness.publish(ctx, PublishMessage{Topic: req.Topic, Key: req.Key, Headers: req.Headers, Payload: payload})
+}
+
+// PublishBatch publishes fixture records in input order without retrying failures.
+// On failure it returns no results; records already sent are not rolled back.
+func (harness *Harness) PublishBatch(ctx context.Context, reqs []itest.PublishRequest) ([]itest.PublishResult, error) {
+	results := make([]itest.PublishResult, 0, len(reqs))
+	for index, req := range reqs {
+		result, err := harness.PublishMessage(ctx, req)
+		if err != nil {
+			return nil, fmt.Errorf("publish batch record %d: %w", index, err)
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// NewHarness creates an isolated case-level helper for inbound publishing and outbound checks.
 func NewHarness(brokers []string, caseNamespace string) (*Harness, error) {
 	normalizedBrokers := normalizeBrokers(brokers)
 	if len(normalizedBrokers) == 0 {
@@ -63,7 +144,7 @@ func NewHarness(brokers []string, caseNamespace string) (*Harness, error) {
 
 	harness := &Harness{
 		brokers:       normalizedBrokers,
-		caseNamespace: normalizeNamespace(caseNamespace),
+		caseNamespace: newCaseNamespace(caseNamespace),
 		writer:        newSaramaWriter(producer),
 		reader:        nil,
 		ensureTopicFn: nil,
@@ -111,34 +192,45 @@ func (harness *Harness) PublishJSON(
 	return harness.PublishRaw(ctx, PublishMessage{
 		Topic:   topic,
 		Key:     key,
-		Headers: cloneHeaders(headers),
+		Headers: headers,
 		Payload: payloadRaw,
 	})
 }
 
 // PublishRaw sends the already serialized payload to Kafka.
 func (harness *Harness) PublishRaw(ctx context.Context, message PublishMessage) error {
-	normalizedTopic := harness.ResolveTopic(message.Topic)
-	if normalizedTopic == "" {
-		return errors.New("publish topic is required")
+	_, err := harness.publish(ctx, message)
+	return err
+}
+
+// publish sends a record through the common physical-topic and writer path.
+func (harness *Harness) publish(ctx context.Context, message PublishMessage) (itest.PublishResult, error) {
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
+
+	if harness.writer == nil {
+		return itest.PublishResult{}, errBrokerClosed
+	}
+	logical := strings.TrimSpace(message.Topic)
+	physical, err := harness.ensureLogicalTopic(ctx, logical)
+	if err != nil {
+		return itest.PublishResult{}, err
 	}
 
-	if err := harness.ensureTopicFn(ctx, normalizedTopic); err != nil {
-		return fmt.Errorf("ensure topic %q: %w", normalizedTopic, err)
-	}
-
-	kafkaMessage := harnessMessage{
-		Topic:   normalizedTopic,
+	partition, offset, err := harness.writer.SendMessage(ctx, harnessMessage{
+		Topic:   physical,
 		Key:     cloneOptionalStringAsBytes(message.Key),
-		Value:   append([]byte(nil), message.Payload...),
+		Value:   bytes.Clone(message.Payload),
 		Headers: mapToKafkaHeaders(message.Headers),
 		Offset:  0,
+	})
+	if err != nil {
+		return itest.PublishResult{}, fmt.Errorf("write kafka message: %w", err)
 	}
-	if err := harness.writer.WriteMessages(ctx, kafkaMessage); err != nil {
-		return fmt.Errorf("write kafka message: %w", err)
-	}
-
-	return nil
+	return itest.PublishResult{
+		Topic: logical, Partition: &partition, Offset: &offset,
+		Metadata: map[string]any{"physical_topic": physical},
+	}, nil
 }
 
 // PlanOutbound saves the wait and activates the reader with a "from now" boundary.
@@ -147,29 +239,30 @@ func (harness *Harness) PlanOutbound(ctx context.Context, expectation probe.Outb
 	if err != nil {
 		return err
 	}
-	normalized.Topic = harness.ResolveTopic(normalized.Topic)
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
 
-	if err = harness.ensureTopicFn(ctx, normalized.Topic); err != nil {
-		return fmt.Errorf("ensure topic %q: %w", normalized.Topic, err)
+	if harness.writer == nil {
+		return errBrokerClosed
 	}
-
+	normalized.Topic, err = harness.ensureLogicalTopic(ctx, normalized.Topic)
+	if err != nil {
+		return err
+	}
 	reader, err := harness.newReaderFn(normalized.Topic)
 	if err != nil {
 		return fmt.Errorf("create reader: %w", err)
 	}
 
-	harness.mu.Lock()
-	defer harness.mu.Unlock()
-
-	if harness.reader != nil {
-		if closeErr := harness.reader.Close(); closeErr != nil {
-			return fmt.Errorf("replace reader: %w", closeErr)
+	if err = harness.closeReaderLocked(); err != nil {
+		if closeErr := reader.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close replacement reader: %w", closeErr))
 		}
+		return err
 	}
 
 	harness.reader = reader
 	harness.plan = &normalized
-	harness.observed = nil
 
 	return nil
 }
@@ -237,23 +330,28 @@ func (harness *Harness) CleanupBroker(_ context.Context) error {
 	harness.mu.Lock()
 	defer harness.mu.Unlock()
 
-	var joinedErr error
-	if harness.reader != nil {
-		if err := harness.reader.Close(); err != nil {
-			joinedErr = errors.Join(joinedErr, fmt.Errorf("close reader: %w", err))
-		}
-		harness.reader = nil
-	}
+	joinedErr := harness.closeReaderLocked()
 	if harness.writer != nil {
 		if err := harness.writer.Close(); err != nil {
 			joinedErr = errors.Join(joinedErr, fmt.Errorf("close writer: %w", err))
 		}
 		harness.writer = nil
 	}
+	return joinedErr
+}
+
+// closeReaderLocked closes and clears the active observation state.
+func (harness *Harness) closeReaderLocked() error {
+	reader := harness.reader
+	harness.reader = nil
 	harness.plan = nil
 	harness.observed = nil
-
-	return joinedErr
+	if reader != nil {
+		if err := reader.Close(); err != nil {
+			return fmt.Errorf("close reader: %w", err)
+		}
+	}
+	return nil
 }
 
 // pollMessagesLocked reads available messages and updates the local snapshot.
@@ -300,6 +398,11 @@ func normalizeBrokers(brokers []string) []string {
 	return normalized
 }
 
+// newCaseNamespace assigns a physical namespace to a harness.
+func newCaseNamespace(caseName string) string {
+	return normalizeNamespace(caseName) + "-" + strconv.FormatUint(caseSequence.Add(1), 36)
+}
+
 // normalizeNamespace brings the namespace to a Kafka topic-safe format.
 func normalizeNamespace(namespace string) string {
 	normalized := strings.ToLower(strings.TrimSpace(namespace))
@@ -313,8 +416,8 @@ func normalizeNamespace(namespace string) string {
 	previousDash := false
 	for _, symbol := range normalized {
 		isAlphaNum := symbol >= 'a' && symbol <= 'z' || symbol >= '0' && symbol <= '9'
-		isAllowedPunctuation := symbol == '-' || symbol == '_' || symbol == '.'
-		if isAlphaNum || isAllowedPunctuation {
+		// Kafka treats periods and underscores as equivalent in topic names.
+		if isAlphaNum || symbol == '-' {
 			builder.WriteRune(symbol)
 			previousDash = symbol == '-'
 			continue
@@ -333,38 +436,30 @@ func normalizeNamespace(namespace string) string {
 
 // ensureTopic ensures that topic exists in the Kafka cluster.
 func ensureTopic(ctx context.Context, brokers []string, topic string) error {
-	if topic == "" {
-		return errors.New("topic is required")
-	}
-
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	admin, err := sarama.NewClusterAdmin(brokers, newSaramaConfig())
-	if err != nil {
-		return fmt.Errorf("create cluster admin: %w", err)
-	}
-	defer func() {
-		_ = admin.Close()
-	}()
-
-	topicConfig := &sarama.TopicDetail{ //nolint:exhaustruct_v5 // optional topic fields use zero-values
-		NumPartitions:     1,
-		ReplicationFactor: 1,
-	}
-	err = runWithContext(ctx, func() error {
-		return admin.CreateTopic(topic, topicConfig, false)
-	})
-	if err != nil {
-		if isTopicAlreadyExistsError(err) {
-			return nil
+	// Let the worker own the admin until the request completes, even after cancellation.
+	return runWithContext(ctx, func() (resultErr error) {
+		admin, err := sarama.NewClusterAdmin(brokers, newSaramaConfig())
+		if err != nil {
+			return fmt.Errorf("create cluster admin: %w", err)
 		}
+		defer func() {
+			if closeErr := admin.Close(); closeErr != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("close cluster admin: %w", closeErr))
+			}
+		}()
 
-		return fmt.Errorf("create topic: %w", err)
-	}
-
-	return nil
+		topicConfig := &sarama.TopicDetail{ //nolint:exhaustruct_v5 // optional topic fields use zero-values
+			NumPartitions:     1,
+			ReplicationFactor: 1,
+		}
+		if err = admin.CreateTopic(topic, topicConfig, false); err != nil && !isTopicAlreadyExistsError(err) {
+			return fmt.Errorf("create topic: %w", err)
+		}
+		return nil
+	})
 }
 
 // isTopicAlreadyExistsError specifies an error for an already existing topic.
@@ -374,17 +469,6 @@ func isTopicAlreadyExistsError(err error) bool {
 	}
 
 	return errors.Is(err, sarama.ErrTopicAlreadyExists) || strings.Contains(strings.ToLower(err.Error()), "already exists")
-}
-
-// cloneHeaders copies the map of headers.
-func cloneHeaders(headers map[string]string) map[string]string {
-	if len(headers) == 0 {
-		return nil
-	}
-
-	cloned := make(map[string]string, len(headers))
-	maps.Copy(cloned, headers)
-	return cloned
 }
 
 // cloneOptionalStringAsBytes copies the optional string key to []byte.
@@ -399,47 +483,58 @@ func cloneOptionalStringAsBytes(value *string) []byte {
 // saramaMessageWriter adapts sarama.SyncProducer to messageWriter.
 type saramaMessageWriter struct {
 	producer sarama.SyncProducer
+	// inFlight tracks sends that can outlive their caller's context.
+	inFlight sync.WaitGroup
 }
 
 // newSaramaWriter creates a writer adapter over sarama.SyncProducer.
 func newSaramaWriter(producer sarama.SyncProducer) *saramaMessageWriter {
-	return &saramaMessageWriter{producer: producer}
+	return &saramaMessageWriter{producer: producer, inFlight: sync.WaitGroup{}}
 }
 
-// WriteMessages sends messages via sarama.SyncProducer.
-func (writer *saramaMessageWriter) WriteMessages(ctx context.Context, messages ...harnessMessage) error {
-	for _, message := range messages {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		producerMessage := &sarama.ProducerMessage{ //nolint:exhaustruct_v5 // optional message fields use zero-values
-			Topic:   message.Topic,
-			Headers: toSaramaRecordHeaders(message.Headers),
-		}
-		if len(message.Key) > 0 {
-			producerMessage.Key = sarama.ByteEncoder(append([]byte(nil), message.Key...))
-		}
-		if len(message.Value) > 0 {
-			producerMessage.Value = sarama.ByteEncoder(append([]byte(nil), message.Value...))
-		}
-
-		err := runWithContext(ctx, func() error {
-			if _, _, sendErr := writer.producer.SendMessage(producerMessage); sendErr != nil {
-				return fmt.Errorf("send kafka message: %w", sendErr)
-			}
-
-			return nil
-		})
-		if err != nil {
-			return err
-		}
+// SendMessage sends one record via the sync producer and returns its acknowledged position.
+func (writer *saramaMessageWriter) SendMessage(
+	ctx context.Context, message harnessMessage,
+) (partition int32, offset int64, err error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, 0, ctxErr
+	}
+	producerMessage := &sarama.ProducerMessage{ //nolint:exhaustruct_v5 // Sarama sets the position and other internals.
+		Topic:   message.Topic,
+		Headers: toSaramaRecordHeaders(message.Headers),
+	}
+	if message.Key != nil {
+		producerMessage.Key = sarama.ByteEncoder(message.Key)
+	}
+	if message.Value != nil {
+		producerMessage.Value = sarama.ByteEncoder(message.Value)
 	}
 
-	return nil
+	// Keep the acknowledgement local to the worker until the wait completes.
+	var acknowledgedPartition int32
+	var acknowledgedOffset int64
+	writer.inFlight.Add(1)
+	err = runWithContext(ctx, func() error {
+		defer writer.inFlight.Done()
+		var sendErr error
+		acknowledgedPartition, acknowledgedOffset, sendErr = writer.producer.SendMessage(producerMessage)
+		return sendErr
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return acknowledgedPartition, acknowledgedOffset, nil
 }
 
-// runWithContext performs a blocking operation with early exit to cancel the context.
+// Close waits for in-flight sends before closing the producer. The harness must
+// prevent new calls to SendMessage while closing.
+func (writer *saramaMessageWriter) Close() error {
+	writer.inFlight.Wait()
+	return writer.producer.Close()
+}
+
+// runWithContext stops waiting on cancellation, but does not stop the Kafka
+// operation. A submitted record may still be committed after cancellation.
 func runWithContext(ctx context.Context, operation func() error) error {
 	resultCh := make(chan error, 1)
 	go func() {
@@ -452,15 +547,6 @@ func runWithContext(ctx context.Context, operation func() error) error {
 	case err := <-resultCh:
 		return err
 	}
-}
-
-// Close releases the producer's resources.
-func (writer *saramaMessageWriter) Close() error {
-	if writer.producer == nil {
-		return nil
-	}
-
-	return writer.producer.Close()
 }
 
 // saramaMessageReader adapts consumer Sarama to messageReader.
@@ -506,7 +592,7 @@ func (reader *saramaMessageReader) FetchMessage(ctx context.Context) (harnessMes
 
 		return harnessMessage{
 			Topic:   message.Topic,
-			Key:     append([]byte(nil), message.Key...),
+			Key:     bytes.Clone(message.Key),
 			Value:   append([]byte(nil), message.Value...),
 			Headers: fromSaramaRecordHeaders(message.Headers),
 			Offset:  message.Offset,
@@ -541,6 +627,8 @@ func newSaramaConfig() *sarama.Config {
 	config.Net.WriteTimeout = saramaNetworkTimeout
 	config.Producer.RequiredAcks = sarama.WaitForAll
 	config.Producer.Timeout = saramaNetworkTimeout
+	// Each fixture record gets only one producer attempt.
+	config.Producer.Retry.Max = 0
 	config.Producer.Return.Errors = true
 	config.Producer.Return.Successes = true
 	config.Consumer.Return.Errors = true
@@ -596,7 +684,7 @@ func mapToKafkaHeaders(headers map[string]string) []harnessHeader {
 // mapFromKafkaMessage converts kafka.Message to a transport-agnostic probe.Message.
 func mapFromKafkaMessage(message harnessMessage) probe.Message {
 	var keyPtr *string
-	if len(message.Key) > 0 {
+	if message.Key != nil {
 		keyCopy := string(message.Key)
 		keyPtr = &keyCopy
 	}
@@ -610,7 +698,7 @@ func mapFromKafkaMessage(message harnessMessage) probe.Message {
 		Topic:   message.Topic,
 		Key:     keyPtr,
 		Headers: headers,
-		Payload: append([]byte(nil), message.Value...),
+		Payload: bytes.Clone(message.Value),
 		Offset:  message.Offset,
 	}
 }

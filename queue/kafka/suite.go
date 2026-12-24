@@ -1,39 +1,83 @@
-// Package kafka contains helpers for running Kafka in tests and checking outbound messages.
+// Package kafka runs Kafka test suites and provides inbound and outbound case harnesses.
 package kafka
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	testkafka "github.com/testcontainers/testcontainers-go/modules/kafka"
 )
 
-// Suite manages the lifecycle of a Kafka container at the test suite level.
-type Suite struct {
-	container *testkafka.KafkaContainer
-	brokers   []string
+// defaultImage is the Kafka image used when no override is given.
+const defaultImage = "confluentinc/confluent-local:7.5.0"
+
+// startupCleanupTimeout bounds container cleanup after failed startup.
+const startupCleanupTimeout = 30 * time.Second
+
+// suiteConfig holds the image and broker identity for a suite.
+type suiteConfig struct {
+	// image identifies the Kafka container image.
+	image string
+	// clusterID overrides the container module's generated KRaft cluster ID.
+	clusterID string
 }
 
-// StartSuite picks up a Kafka container and returns a suite helper.
-func StartSuite(ctx context.Context) (*Suite, error) {
-	container, err := testkafka.Run(ctx, "confluentinc/confluent-local:7.5.0")
+// SuiteOption configures a Kafka test suite.
+type SuiteOption func(*suiteConfig)
+
+// WithClusterID sets the KRaft cluster ID for the suite's container.
+func WithClusterID(id string) SuiteOption {
+	return func(config *suiteConfig) { config.clusterID = id }
+}
+
+// WithImage selects the Kafka container image for the suite.
+func WithImage(image string) SuiteOption {
+	return func(config *suiteConfig) { config.image = image }
+}
+
+// run starts Kafka with the selected image and an optional cluster ID override.
+func (config suiteConfig) run(ctx context.Context) (*testkafka.KafkaContainer, error) {
+	if config.clusterID == "" {
+		return testkafka.Run(ctx, config.image)
+	}
+	return testkafka.Run(ctx, config.image, testkafka.WithClusterID(config.clusterID))
+}
+
+// Suite manages the lifecycle of a Kafka container at the test suite level.
+type Suite struct {
+	// container is the running broker owned by the suite.
+	container *testkafka.KafkaContainer
+	// brokers is the bootstrap list distributed to case harnesses.
+	brokers []string
+}
+
+// StartSuite starts a Kafka container with the selected suite options.
+func StartSuite(ctx context.Context, opts ...SuiteOption) (*Suite, error) {
+	config := suiteConfig{image: defaultImage, clusterID: ""}
+	for _, opt := range opts {
+		opt(&config)
+	}
+	container, err := config.run(ctx)
+	suite := &Suite{container: container, brokers: nil}
 	if err != nil {
-		return nil, fmt.Errorf("start kafka container: %w", err)
+		return nil, suite.cleanupStartup(ctx, fmt.Errorf("start kafka container: %w", err))
 	}
 
 	brokers, err := container.Brokers(ctx)
 	if err != nil {
-		if terminateErr := container.Terminate(ctx); terminateErr != nil {
-			return nil, errors.Join(
-				fmt.Errorf("read kafka brokers: %w", err),
-				fmt.Errorf("terminate kafka container: %w", terminateErr),
-			)
-		}
-		return nil, fmt.Errorf("read kafka brokers: %w", err)
+		return nil, suite.cleanupStartup(ctx, fmt.Errorf("read kafka brokers: %w", err))
 	}
+	suite.brokers = brokers
+	return suite, nil
+}
 
-	return &Suite{container: container, brokers: append([]string(nil), brokers...)}, nil
+// cleanupStartup tears down a partially started suite even if startup was canceled.
+func (suite *Suite) cleanupStartup(ctx context.Context, startupErr error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startupCleanupTimeout)
+	defer cancel()
+	return errors.Join(startupErr, suite.Close(ctx))
 }
 
 // Brokers returns a copy of the bootstrap brokers list.
