@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -63,7 +64,59 @@ func TestDecodeProtoJSONWithGoogleDateStrings_InvalidDate(t *testing.T) {
 	require.Error(t, err)
 }
 
-// buildGoogleDateFixtureDescriptor builds a minimal dynamic descriptor with a `google.type.Date` field.
+// TestDecodeProtoJSONWithGoogleDateStrings_MapValues checks date conversion in direct and nested map values.
+func TestDecodeProtoJSONWithGoogleDateStrings_MapValues(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		raw  jsontext.Value
+		want string
+	}{
+		{
+			name: "direct date",
+			raw:  jsontext.Value(`{"dates":{"checkin":"2026-03-11"}}`),
+			want: `{"dates":{"checkin":{"year":2026,"month":3,"day":11}}}`,
+		},
+		{
+			name: "nested date",
+			raw:  jsontext.Value(`{"nested":{"booking":{"date":"2026-03-12"}}}`),
+			want: `{"nested":{"booking":{"date":{"year":2026,"month":3,"day":12}}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Arrange.
+			message := dynamicpb.NewMessage(buildGoogleDateFixtureDescriptor(t))
+
+			// Act.
+			err := DecodeProtoJSONWithGoogleDateStrings(tc.raw, message)
+
+			// Assert.
+			require.NoError(t, err)
+			decoded, err := protojson.Marshal(message)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(decoded))
+		})
+	}
+}
+
+// TestDecodeProtoJSONWithGoogleDateStrings_InvalidMapValue checks that invalid dates identify their map entry.
+func TestDecodeProtoJSONWithGoogleDateStrings_InvalidMapValue(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	message := dynamicpb.NewMessage(buildGoogleDateFixtureDescriptor(t))
+
+	// Act.
+	err := DecodeProtoJSONWithGoogleDateStrings(jsontext.Value(`{"dates":{"checkin":"bad-date"}}`), message)
+
+	// Assert.
+	require.ErrorContains(t, err, `normalize field "dates": normalize map entry "checkin": parse google.type.Date`)
+}
+
+// buildGoogleDateFixtureDescriptor builds a dynamic message with singular and map-contained date fields.
 func buildGoogleDateFixtureDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 	t.Helper()
 
@@ -95,7 +148,21 @@ func buildGoogleDateFixtureDescriptor(t *testing.T) protoreflect.MessageDescript
 				},
 			},
 			{
+				Name: new("NestedMessage"),
+				Field: []*descriptorpb.FieldDescriptorProto{{
+					Name:     new("date"),
+					Number:   proto.Int32(1),
+					Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+					Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+					TypeName: new(".google.type.Date"),
+				}},
+			},
+			{
 				Name: new("Event"),
+				NestedType: []*descriptorpb.DescriptorProto{
+					googleDateMapEntry("DatesEntry", ".google.type.Date"),
+					googleDateMapEntry("NestedEntry", ".google.type.NestedMessage"),
+				},
 				Field: []*descriptorpb.FieldDescriptorProto{
 					{
 						Name:     new("start_date"),
@@ -117,6 +184,20 @@ func buildGoogleDateFixtureDescriptor(t *testing.T) protoreflect.MessageDescript
 						Label:  descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 						Type:   descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(),
 					},
+					{
+						Name:     new("dates"),
+						Number:   proto.Int32(4),
+						Label:    descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum(),
+						Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+						TypeName: new(".google.type.Event.DatesEntry"),
+					},
+					{
+						Name:     new("nested"),
+						Number:   proto.Int32(5),
+						Label:    descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum(),
+						Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+						TypeName: new(".google.type.Event.NestedEntry"),
+					},
 				},
 			},
 		},
@@ -128,4 +209,27 @@ func buildGoogleDateFixtureDescriptor(t *testing.T) protoreflect.MessageDescript
 	require.NotNil(t, messageDescriptor)
 
 	return messageDescriptor
+}
+
+// googleDateMapEntry builds the synthetic entry for a string-to-message map field.
+func googleDateMapEntry(name, valueType string) *descriptorpb.DescriptorProto {
+	return &descriptorpb.DescriptorProto{
+		Name:    &name,
+		Options: &descriptorpb.MessageOptions{MapEntry: new(true)},
+		Field: []*descriptorpb.FieldDescriptorProto{
+			{
+				Name:   new("key"),
+				Number: proto.Int32(1),
+				Label:  descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+				Type:   descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+			},
+			{
+				Name:     new("value"),
+				Number:   proto.Int32(2),
+				Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+				Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+				TypeName: &valueType,
+			},
+		},
+	}
 }

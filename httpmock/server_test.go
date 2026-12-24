@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,9 +29,6 @@ func TestNewHandler(t *testing.T) {
 	require.NoError(t, server.Plan(t.Context(), testPlan(OrderingAny, call)))
 
 	// Act.
-	oversized := httptest.NewRecorder()
-	oversizedRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString("large"))
-	server.ServeHTTP(oversized, oversizedRequest)
 	pending, pendingErr := server.Await(t.Context())
 	matched := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString("ok"))
@@ -43,7 +41,6 @@ func TestNewHandler(t *testing.T) {
 
 	// Assert.
 	assert.Empty(t, server.URL())
-	assert.Equal(t, http.StatusRequestEntityTooLarge, oversized.Code)
 	require.Error(t, pendingErr)
 	assert.Zero(t, pending.MatchedCount)
 	assert.Equal(t, http.StatusCreated, matched.Code)
@@ -503,31 +500,72 @@ func TestServer_Ordering(t *testing.T) {
 	})
 }
 
-// TestServer_RejectsOversizedRequestBody checks the bounded request body guard.
-func TestServer_RejectsOversizedRequestBody(t *testing.T) {
+// TestServer_RecordsBodyCaptureFailures checks that unreadable requests are recorded but never match a plan.
+func TestServer_RecordsBodyCaptureFailures(t *testing.T) {
 	t.Parallel()
 
-	call := testCall(http.MethodPost, "/upload", testResponse(http.StatusOK))
-	call.RawBody = stringPtr("small")
+	for _, tc := range []struct {
+		name       string
+		plan       string
+		body       io.Reader
+		wantStatus int
+		wantError  string
+	}{
+		{
+			name:       "oversized with zero calls",
+			plan:       `{"calls":[]}`,
+			body:       bytes.NewBufferString("too large"),
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantError:  "request body exceeds limit",
+		},
+		{
+			name:       "oversized without body predicate",
+			plan:       `{"ordering":"strict","calls":[{"method":"POST","path":"/upload","expected_count":1,"response":{"status":200}}]}`,
+			body:       bytes.NewBufferString("too large"),
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantError:  "request body exceeds limit",
+		},
+		{
+			name:       "body read error",
+			plan:       `{"calls":[{"method":"POST","path":"/upload","expected_count":1,"response":{"status":200}}]}`,
+			body:       iotest.ErrReader(io.ErrUnexpectedEOF),
+			wantStatus: http.StatusBadRequest,
+			wantError:  "read request body: unexpected EOF",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	server := NewServer(t, WithMaxRequestBodyBytes(4))
-	require.NoError(t, server.Plan(t.Context(), testPlan("", call)))
+			// Arrange.
+			server := NewHandler(WithMaxRequestBodyBytes(4))
+			require.NoError(t, server.Plan(t.Context(), decodePlan(t, tc.plan)))
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/upload?id=7", tc.body)
+			request.Header.Set("X-Trace", "upload-7")
+			response := httptest.NewRecorder()
 
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL()+"/upload",
-		bytes.NewBufferString("too large"),
-	)
-	require.NoError(t, err)
+			// Act.
+			server.ServeHTTP(response, request)
+			verified, verifyErr := server.Verify(t.Context())
+			_, awaitErr := server.Await(t.Context())
 
-	response, err := http.DefaultClient.Do(request)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, response.Body.Close())
-	})
-
-	assert.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode)
+			// Assert.
+			assert.Equal(t, tc.wantStatus, response.Code)
+			if tc.wantStatus == http.StatusBadRequest {
+				assert.Contains(t, response.Body.String(), "read request body")
+			}
+			require.ErrorContains(t, verifyErr, tc.wantError)
+			require.ErrorContains(t, awaitErr, tc.wantError)
+			assert.Zero(t, verified.MatchedCount)
+			assert.Contains(t, verified.LastMismatchReason, tc.wantError)
+			require.Len(t, verified.ObservedRequests, 1)
+			observed := verified.ObservedRequests[0]
+			assert.Equal(t, http.MethodPost, observed.Method)
+			assert.Equal(t, "/upload", observed.Path)
+			assert.Equal(t, map[string][]string{"id": {"7"}}, observed.Query)
+			assert.Equal(t, map[string][]string{"X-Trace": {"upload-7"}}, observed.Headers)
+			assert.Contains(t, observed.BodyError, tc.wantError)
+		})
+	}
 }
 
 // TestNewRegistry_IncludesPresetAndCustom checks registry composition.

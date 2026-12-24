@@ -41,21 +41,6 @@ func cloneCall(call CallExpectation) CallExpectation {
 	}
 }
 
-// cloneObservedRequests returns a deep copy of observed requests.
-func cloneObservedRequests(requests []ObservedRequest) []ObservedRequest {
-	cloned := make([]ObservedRequest, len(requests))
-	for index, request := range requests {
-		cloned[index] = ObservedRequest{
-			Method:  request.Method,
-			Path:    request.Path,
-			Query:   cloneValues(request.Query),
-			Headers: cloneValues(request.Headers),
-			Body:    request.Body,
-		}
-	}
-	return cloned
-}
-
 // cloneHeader returns a copy of HTTP headers with canonical header names.
 func cloneHeader(header http.Header) map[string][]string {
 	cloned := make(map[string][]string, len(header))

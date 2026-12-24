@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
+
+	"github.com/n-r-w/itestkit/v2/internal/jsonvalue"
 )
 
 // MatchMode selects how expected JSON is compared with actual JSON-safe data.
@@ -89,21 +90,9 @@ func walkMatchTree(expected, actual any, mode MatchMode, path string, checkLiter
 		// Only JSON scalars reach this branch; an actual container has a different dynamic type.
 		if checkLiterals && expected != actual {
 			return nil, fmt.Errorf("%s: value mismatch: expected %s, got %s",
-				path, describeJSONValue(expected), describeJSONValue(actual))
+				path, jsonvalue.Describe(expected), jsonvalue.Describe(actual))
 		}
 		return expected, nil
-	}
-}
-
-// describeJSONValue distinguishes JSON strings, nulls and unquoted scalar tokens in diagnostics.
-func describeJSONValue(value any) string {
-	switch value := value.(type) {
-	case nil:
-		return "null"
-	case string:
-		return strconv.Quote(value)
-	default:
-		return fmt.Sprint(value)
 	}
 }
 

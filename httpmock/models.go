@@ -88,6 +88,8 @@ type ObservedRequest struct {
 	Headers map[string][]string `json:"headers,omitempty"`
 	// Body retains the original byte sequence, which may not be valid UTF-8.
 	Body string `json:"body,omitempty"`
+	// BodyError describes a failed body capture; such requests cannot match an expectation.
+	BodyError string `json:"body_error,omitzero"`
 }
 
 // MarshalJSONTo projects non-UTF-8 body bytes as base64 without changing the capture.
@@ -104,6 +106,17 @@ func (r ObservedRequest) MarshalJSONTo(enc *jsontext.Encoder) error {
 		// BodyBase64 carries the original bytes using the JSON byte-slice encoding.
 		BodyBase64 []byte `json:"body_base64"`
 	}{observedFields: observedFields(r), BodyBase64: body})
+}
+
+// cloneObservedRequests returns a deep copy of observed requests.
+func cloneObservedRequests(requests []ObservedRequest) []ObservedRequest {
+	cloned := make([]ObservedRequest, len(requests))
+	for index, request := range requests {
+		request.Query = cloneValues(request.Query)
+		request.Headers = cloneValues(request.Headers)
+		cloned[index] = request
+	}
+	return cloned
 }
 
 // CheckResult describes observed request matching state.

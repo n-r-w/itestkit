@@ -12,11 +12,15 @@ import (
 	"testing"
 )
 
+// Server defaults and error response bodies.
 const (
 	defaultMaxRequestBodyBytes = int64(1024 * 1024)
 	unexpectedRequestBody      = "unexpected httpmock request"
 	requestBodyTooLargeBody    = "httpmock request body is too large"
 )
+
+// errRequestBodyTooLarge indicates that a request exceeds the capture limit.
+var errRequestBodyTooLarge = errors.New("request body exceeds limit")
 
 // Option changes server construction settings.
 type Option func(*config)
@@ -184,14 +188,19 @@ func (server *Server) checkPlan(final bool) (CheckResult, error) {
 
 // ServeHTTP records HTTP requests and returns planned responses.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	observed, err := server.readObservedRequest(writer, request)
-	if err != nil {
-		http.Error(writer, requestBodyTooLargeBody, http.StatusRequestEntityTooLarge)
-		return
-	}
+	observed, err := server.readObservedRequest(request)
 
 	server.mu.Lock()
 	server.observed = append(server.observed, observed)
+	if err != nil {
+		server.mu.Unlock()
+		if errors.Is(err, errRequestBodyTooLarge) {
+			http.Error(writer, requestBodyTooLargeBody, http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(writer, "httpmock could not read request body", http.StatusBadRequest)
+		}
+		return
+	}
 	plan := clonePlan(server.plan)
 	observedSnapshot := cloneObservedRequests(server.observed)
 	server.mu.Unlock()
@@ -212,24 +221,24 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	writePlannedResponse(writer, response)
 }
 
-func (server *Server) readObservedRequest(
-	_ http.ResponseWriter,
-	request *http.Request,
-) (ObservedRequest, error) {
+// readObservedRequest captures request metadata even when the body cannot be read.
+func (server *Server) readObservedRequest(request *http.Request) (ObservedRequest, error) {
 	body, err := readBoundedBody(request.Body, server.maxRequestBodyBytes)
-	if err != nil {
-		return ObservedRequest{}, err
+	observed := ObservedRequest{
+		Method:    request.Method,
+		Path:      request.URL.Path,
+		Query:     cloneValues(request.URL.Query()),
+		Headers:   cloneHeader(request.Header),
+		Body:      string(body),
+		BodyError: "",
 	}
-
-	return ObservedRequest{
-		Method:  request.Method,
-		Path:    request.URL.Path,
-		Query:   cloneValues(request.URL.Query()),
-		Headers: cloneHeader(request.Header),
-		Body:    string(body),
-	}, nil
+	if err != nil {
+		observed.BodyError = err.Error()
+	}
+	return observed, err
 }
 
+// readBoundedBody closes the reader and rejects bodies larger than the capture limit.
 func readBoundedBody(reader io.ReadCloser, limit int64) ([]byte, error) {
 	if reader == nil {
 		return nil, nil
@@ -243,7 +252,7 @@ func readBoundedBody(reader io.ReadCloser, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("read request body: %w", err)
 	}
 	if int64(len(body)) > limit {
-		return nil, errors.New("request body exceeds limit")
+		return nil, errRequestBodyTooLarge
 	}
 
 	return body, nil

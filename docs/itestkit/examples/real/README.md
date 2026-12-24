@@ -44,16 +44,20 @@ This example demonstrates a structure closely resembling a real-world project:
 
 ## What JSONC cases verify
 
-Cases are located in:
+All seven cases are in [`itests/cases/`](itests/cases/).
 
-- `docs/itestkit/examples/real/itests/cases/api_returns_serving_for_standard_order.jsonc`
-- `docs/itestkit/examples/real/itests/cases/api_returns_service_unknown_for_large_order.jsonc`
+**Core business flows** check the service API response (`call-api`), external API calls (`verify-external`), and database state (`verify-order-state`):
 
-Each case verifies three levels at once:
+- [`api_returns_serving_for_standard_order.jsonc`](itests/cases/api_returns_serving_for_standard_order.jsonc)
+- [`api_returns_service_unknown_for_large_order.jsonc`](itests/cases/api_returns_service_unknown_for_large_order.jsonc)
 
-1. Service API response (`assert` with `response_from_step: "call-api"`).
-2. External API side effects (`verify-external`).
-3. Database state after processing (`verify-order-state`).
+**Marker cases** check field presence or absence in exact or partial responses:
+
+- [`plan_external_exact_nested_present_marker_ok.jsonc`](itests/cases/plan_external_exact_nested_present_marker_ok.jsonc) — nested `$present` in an exact external plan response.
+- [`plan_external_partial_nested_present_marker_ok.jsonc`](itests/cases/plan_external_partial_nested_present_marker_ok.jsonc) — nested `$present` in a partial external plan response.
+- [`plan_external_partial_nested_absent_marker_ok.jsonc`](itests/cases/plan_external_partial_nested_absent_marker_ok.jsonc) — nested `$absent` in a partial external plan response.
+- [`verify_order_state_exact_present_marker_ok.jsonc`](itests/cases/verify_order_state_exact_present_marker_ok.jsonc) — `$present` in an exact order-state response.
+- [`verify_order_state_partial_present_marker_ok.jsonc`](itests/cases/verify_order_state_partial_present_marker_ok.jsonc) — `$present` in a partial order-state response.
 
 ## What's the "magic" in `{{steps...}}`
 

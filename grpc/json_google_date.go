@@ -115,6 +115,23 @@ func normalizeProtoFieldValueWithGoogleDateStrings(
 		return normalizedList, nil
 	}
 
+	if fieldDescriptor.IsMap() {
+		mapValue, ok := value.(map[string]any)
+		if !ok {
+			return value, nil
+		}
+
+		normalizedMap := make(map[string]any, len(mapValue))
+		for key, entryValue := range mapValue {
+			normalizedEntry, err := normalizeProtoSingularValueWithGoogleDateStrings(entryValue, fieldDescriptor.MapValue())
+			if err != nil {
+				return nil, fmt.Errorf("normalize map entry %q: %w", key, err)
+			}
+			normalizedMap[key] = normalizedEntry
+		}
+		return normalizedMap, nil
+	}
+
 	return normalizeProtoSingularValueWithGoogleDateStrings(value, fieldDescriptor)
 }
 

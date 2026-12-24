@@ -14,10 +14,22 @@ import (
 
 // evaluate checks observed requests against the planned call set.
 func evaluate(plan Plan, observed []ObservedRequest, final bool) (CheckResult, error) {
+	var result CheckResult
+	var err error
 	if plan.Ordering == OrderingStrict {
-		return evaluateStrict(plan, observed, final)
+		result, err = evaluateStrict(plan, observed, final)
+	} else {
+		result, err = evaluateAny(plan, observed, final)
 	}
-	return evaluateAny(plan, observed, final)
+
+	// Await can ignore extra requests, but capture failures must always be reported.
+	for _, request := range observed {
+		if request.BodyError != "" {
+			result.LastMismatchReason = fmt.Sprintf("%s: %s", describeObservedRequest(request), request.BodyError)
+			return result, fmt.Errorf("request body capture failed: %s", result.LastMismatchReason)
+		}
+	}
+	return result, err
 }
 
 // evaluateStrict checks observed requests against the expanded plan order.
@@ -208,6 +220,9 @@ func anyResponseForRequest(plan Plan, observed []ObservedRequest, current Observ
 
 // matchesCall checks whether the observed request satisfies one planned call.
 func matchesCall(call CallExpectation, request ObservedRequest) (matched bool, mismatchReason string) {
+	if request.BodyError != "" {
+		return false, request.BodyError
+	}
 	if request.Method != call.Method {
 		return false, fmt.Sprintf("method mismatch: expected %s, got %s", call.Method, request.Method)
 	}
