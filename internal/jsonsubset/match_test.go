@@ -53,3 +53,35 @@ func TestMatch_ReportsMissingObjectKey(t *testing.T) {
 	assert.Equal(t, "$.id", mismatchPath)
 	assert.Equal(t, "key is missing", mismatchReason)
 }
+
+// TestMatch_ReportsScalarTypes checks that mismatches distinguish strings from JSON scalar tokens.
+func TestMatch_ReportsScalarTypes(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		actual   string
+		expected any
+		want     string
+	}{
+		{name: "number", actual: "1", expected: 1, want: `expected 1, got "1"`},
+		{name: "boolean", actual: "true", expected: true, want: `expected true, got "true"`},
+		{name: "null", actual: "null", expected: nil, want: `expected null, got "null"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Arrange.
+			actual := map[string]any{"field": tc.actual}
+			expected := map[string]any{"field": tc.expected}
+
+			// Act.
+			mismatchPath, mismatchReason, matched := Match(actual, expected, "$")
+
+			// Assert.
+			assert.False(t, matched)
+			assert.Equal(t, "$.field", mismatchPath)
+			assert.Equal(t, tc.want, mismatchReason)
+		})
+	}
+}

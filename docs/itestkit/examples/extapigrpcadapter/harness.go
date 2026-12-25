@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	itestkitbufconn "github.com/n-r-w/itestkit/grpc/bufconn"
+	itestkitbufconn "github.com/n-r-w/itestkit/grpc/v2/bufconn"
+	"github.com/n-r-w/itestkit/v2"
 	"github.com/stretchr/testify/require"
 	grpcpkg "google.golang.org/grpc"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -97,27 +97,10 @@ func newAdapterHarness(t *testing.T) *adapterHarness {
 type harnessFactory struct{}
 
 var (
-	_ itestkit.HarnessFactory[*adapterHarness]                    = (*harnessFactory)(nil)
-	_ itestkit.SuiteLifecycle[struct{}]                           = (*harnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, *adapterHarness] = (*harnessFactory)(nil)
 )
 
-// New creates a fresh harness per case.
-func (harnessFactory) New(t *testing.T) *adapterHarness {
+// NewCaseHarness creates isolated state for one scenario.
+func (harnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *adapterHarness {
 	return newAdapterHarness(t)
-}
-
-// SetupSuite prepares suite context (unused in this example).
-func (harnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources (none in this example).
-func (harnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
-
-// NewCaseHarness creates a case harness from suite context.
-func (factory harnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *adapterHarness {
-	return factory.New(t)
 }

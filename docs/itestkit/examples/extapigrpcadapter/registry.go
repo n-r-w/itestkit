@@ -3,8 +3,8 @@ package extapigrpcadapter
 import (
 	"context"
 
-	"github.com/n-r-w/itestkit"
-	itestkitgrpc "github.com/n-r-w/itestkit/grpc"
+	itestkitgrpc "github.com/n-r-w/itestkit/grpc/v2"
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/grpc/health/grpc_health_v1"
 )
 
@@ -21,14 +21,8 @@ func normalizeHealthResponse(response *grpc_health_v1.HealthCheckResponse) (any,
 // newHandlerRegistry returns handlers for adapter-style external calls.
 func newHandlerRegistry() itestkit.HandlerRegistry[*adapterHarness] {
 	return itestkitgrpc.NewRegistry(map[string]itestkitgrpc.HandlerSpec[*adapterHarness]{
-		"CheckExternalThroughAdapter": itestkitgrpc.NewHandlerSpec(
+		"CheckExternalThroughAdapter": itestkitgrpc.NewUnarySpec(
 			"CheckExternalThroughAdapter",
-			func() *grpc_health_v1.HealthCheckRequest {
-				return &grpc_health_v1.HealthCheckRequest{Service: ""}
-			},
-			func() *grpc_health_v1.HealthCheckResponse {
-				return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_UNKNOWN}
-			},
 			func(
 				ctx context.Context,
 				harness *adapterHarness,

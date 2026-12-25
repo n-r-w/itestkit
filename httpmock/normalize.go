@@ -2,10 +2,12 @@ package httpmock
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // normalizePlan validates the fixture contract and applies default matching modes.
@@ -143,23 +145,17 @@ func validateResponse(response Response) error {
 }
 
 // validateStrictJSON checks that raw contains one complete JSON value.
-func validateStrictJSON(raw json.RawMessage, fieldName string) error {
-	var value any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
+func validateStrictJSON(raw jsontext.Value, fieldName string) error {
+	if _, err := itestkit.DecodeExpectedJSON(raw); err != nil {
 		return fmt.Errorf("field %s: decode json: %w", fieldName, err)
-	}
-	if err := decoder.Decode(&struct{}{}); err == nil {
-		return fmt.Errorf("field %s: decode json: trailing data", fieldName)
 	}
 
 	return nil
 }
 
 // validateTopLevelJSONObject checks that raw contains one JSON object.
-func validateTopLevelJSONObject(raw json.RawMessage, fieldName string) error {
-	value, err := decodeStrictJSONAny(raw)
+func validateTopLevelJSONObject(raw jsontext.Value, fieldName string) error {
+	value, err := itestkit.DecodeExpectedJSON(raw)
 	if err != nil {
 		return fmt.Errorf("field %s: %w", fieldName, err)
 	}
@@ -171,7 +167,7 @@ func validateTopLevelJSONObject(raw json.RawMessage, fieldName string) error {
 }
 
 // hasRawJSON reports whether raw contains a non-empty JSON value.
-func hasRawJSON(raw json.RawMessage) bool {
+func hasRawJSON(raw jsontext.Value) bool {
 	return len(bytes.TrimSpace(raw)) > 0
 }
 

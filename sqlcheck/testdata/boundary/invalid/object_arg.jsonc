@@ -1,0 +1,12 @@
+{
+  // Substitution supplies an object, not a scalar database parameter.
+  "name": "templated object argument",
+  "steps": [
+    {"id":"seed","kind":"prepare","handler":"Echo","request":{"id":1}},
+    {"id":"query","kind":"await","handler":"QuerySQL",
+     "request":{"sql":"SELECT ?","args":["{{steps.seed.response}}"]},
+     "retry":{"timeout_ms":1000,"interval_ms":1,"max_attempts":3},
+     "expect_error":{"code":"ERROR"}}
+  ],
+  "assert":{"code":"OK","response_from_step":"seed","response":{"id":1}}
+}

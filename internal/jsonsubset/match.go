@@ -4,6 +4,8 @@ package jsonsubset
 import (
 	"fmt"
 	"reflect"
+
+	"github.com/n-r-w/itestkit/v2/internal/jsonvalue"
 )
 
 // Match checks whether expected is a structural subset of actual.
@@ -74,5 +76,5 @@ func matchScalar(actual, expected any, path string) (mismatchPath, mismatchReaso
 	if reflect.DeepEqual(actual, expected) {
 		return "", "", true
 	}
-	return path, fmt.Sprintf("expected %v, got %v", expected, actual), false
+	return path, fmt.Sprintf("expected %s, got %s", jsonvalue.Describe(expected), jsonvalue.Describe(actual)), false
 }

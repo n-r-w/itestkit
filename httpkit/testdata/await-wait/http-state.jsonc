@@ -1,0 +1,5 @@
+{
+  // The event-driven state wait owns its retry budget and cannot nest in await.
+  "name": "cannot await event-driven state",
+  "steps": [{"id":"wait","kind":"await","handler":"WaitForHTTPState","request":{"stream":"feed","request":{"method":"GET","path":"/state"},"expect":{}},"retry":{"timeout_ms":100,"interval_ms":1},"expect":{}}]
+}

@@ -1,0 +1,103 @@
+{
+  // Exercise all six step expectation paths with the same dynamic protobuf response.
+  "name": "google.type.Date step expectation matrix",
+  "steps": [
+    // Static exact is decoded at load time.
+    {
+      "id": "static-exact",
+      "kind": "action",
+      "handler": "Event",
+      "request": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      },
+      "expect": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      }
+    },
+    // The sibling matcher is materialized before the date decoder runs.
+    {
+      "id": "static-exact-matcher",
+      "kind": "action",
+      "handler": "Event",
+      "request": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      },
+      "expect": {
+        "start_date": "2026-03-11",
+        "label": {
+          "$matches": "^2026-"
+        }
+      }
+    },
+    // Partial compares directly against the canonical date object.
+    {
+      "id": "static-partial",
+      "kind": "action",
+      "handler": "Event",
+      "request": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      },
+      "expect": {
+        "start_date": {
+          "year": 2026
+        }
+      },
+      "expect_mode": "partial"
+    },
+    // Bind a string from the preceding response, then decode it as a date.
+    {
+      "id": "templated-exact",
+      "kind": "action",
+      "handler": "Event",
+      "request": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      },
+      "expect": {
+        "start_date": "{{steps.static-exact.response.label}}",
+        "label": "2026-03-11"
+      }
+    },
+    // Resolve templates and materialize the sibling matcher before decoding the date.
+    {
+      "id": "templated-exact-matcher",
+      "kind": "action",
+      "handler": "Event",
+      "request": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      },
+      "expect": {
+        "startDate": "{{steps.static-exact.response.label}}",
+        "label": {
+          "$matches": "^2026-03-11$"
+        }
+      }
+    },
+    // Bind the canonical date object, not the date shorthand.
+    {
+      "id": "templated-partial",
+      "kind": "action",
+      "handler": "Event",
+      "request": {
+        "startDate": "2026-03-11",
+        "label": "2026-03-11"
+      },
+      "expect": {
+        "start_date": "{{steps.static-exact.response.start_date}}",
+        "label": {
+          "$present": true
+        }
+      },
+      "expect_mode": "partial"
+    }
+  ],
+  "assert": {
+    "code": "OK",
+    "response": { "start_date": "2026-03-11", "label": "2026-03-11" }
+  }
+}

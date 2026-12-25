@@ -1,322 +1,143 @@
 # itestkit
 
-`itestkit` runs integration tests from JSONC files.
-
-It is useful when many integration scenarios have the same execution shape but different input and expected output. Test code wires your service once. JSONC cases describe the scenarios.
-
-The core runner does not know anything about your service, transport, database, or message broker. You connect it through small interfaces: handlers execute steps, a lifecycle prepares shared resources, and a status codec maps fixture status strings to your status type.
-
-## When to use it
-
-Use `itestkit` when you want to:
-
-- keep integration scenarios as readable JSONC fixtures;
-- run the same runner against HTTP, gRPC, queue, or custom service calls;
-- describe multi-step flows with setup, actions, polling, verification, and cleanup;
-- compare normalized responses in `exact` or `partial` mode;
-- reuse one suite setup for many cases.
+`itestkit` runs integration tests from JSONC files. Wire your service and its dependencies in Go, then describe setup, calls, polling, expected results, and cleanup in fixtures. The core runner is independent of transports, databases, and brokers.
 
 ## Install
 
-```bash
-go get github.com/n-r-w/itestkit
+Requires Go 1.27 or newer.
+
+```sh
+go get github.com/n-r-w/itestkit/v2
+# Install only the adapters you use:
+go get github.com/n-r-w/itestkit/grpc/v2
+go get github.com/n-r-w/itestkit/queue/kafka/v2
 ```
 
-Requires Go 1.26.0 or newer.
+The root module contains the runner and lightweight presets. gRPC and Kafka are separate modules so their SDKs do not enter the root module graph. `docs/itestkit/examples` is a fourth, non-released module.
 
 ## Quick start
 
-1. Put cases into `.jsonc` files.
-2. Implement handlers for the operations used by those cases.
-3. Register handlers by name.
-4. Load cases with `itestkit.LoadCases`.
-5. Run them with `itestkit.RunCases`.
+Register typed handlers under the names used in your fixtures. This example uses `embed.FS` and a harness with no shared suite resources:
 
 ```go
+package integration_test
+
+import (
+    "context"
+    "embed"
+    "testing"
+
+    "github.com/n-r-w/itestkit/v2"
+)
+
+//go:embed cases
+var casesFS embed.FS
+
+type harness struct{}
+
+type caseFactory struct{}
+
+func (caseFactory) NewCaseHarness(*testing.T, struct{}) harness { return harness{} }
+
+type healthResponse struct {
+    Status string `json:"status"`
+}
+
+func checkHealth(_ context.Context, _ harness, _ struct{}) (healthResponse, error) {
+    // Replace this stub with a call to the system under test.
+    return healthResponse{Status: "ready"}, nil
+}
+
 func TestIntegration(t *testing.T) {
-    t.Parallel()
-
-    codec := statusCodec{}
-    registry := itestkit.NewMapRegistry(map[string]itestkit.Handler[*Client]{
-        "CreateOrder": createOrderHandler{},
-        "GetOrder":    getOrderHandler{},
+    registry := itestkit.NewMapRegistry(map[string]itestkit.Handler[harness]{
+        "CheckHealth": itestkit.JSONHandler(checkHealth),
     })
-
-    cases, err := itestkit.LoadCases(casesFS, "cases", registry, codec)
-    require.NoError(t, err)
-
-    itestkit.RunCases(
-        t,
-        cases,
-        suiteLifecycle{},
-        caseHarnessFactory{},
-        errorInspector{},
-        codec,
-    )
+    cases, err := itestkit.LoadCases(casesFS, "cases", registry)
+    if err != nil {
+        t.Fatal(err)
+    }
+    itestkit.RunCases(t, cases, itestkit.NoopLifecycle(), caseFactory{})
 }
 ```
 
-`casesFS` can be `embed.FS` or another source that implements `ReadDir` and `ReadFile`.
-
-## Case format
-
-A case contains a name, ordered steps, and an expected result.
+`cases/health.jsonc`:
 
 ```jsonc
 {
-  "name": "create and read order",
+  "name": "service is ready",
+  "labels": ["smoke"],
   "steps": [
     {
-      "id": "create",
+      "id": "health",
       "kind": "action",
-      "handler": "CreateOrder",
-      "request": {
-        "order_id": "order-1",
-        "amount": 1000
-      }
-    },
-    {
-      "id": "read",
-      "kind": "verify",
-      "handler": "GetOrder",
-      "request": {
-        "order_id": "order-1"
-      }
+      "handler": "CheckHealth",
+      "request": {},
+      "expect": { "status": "ready" }
     }
-  ],
-  "assert": {
-    "code": "OK",
-    "response_from_step": "read",
-    "response_mode": "partial",
-    "response": {
-      "order_id": "order-1",
-      "amount": 1000
-    }
-  }
+  ]
 }
 ```
 
-Supported step kinds:
+## Core and fixture contracts
 
-- `prepare` — prepare data or environment before the main action;
-- `action` — call the operation under test;
-- `publish` — send an event or message;
-- `await` — retry a check until it succeeds or the retry policy is exhausted;
-- `verify` — check side effects or final state;
-- `cleanup` — clean resources after the case; cleanup steps still run after earlier step errors.
+- `LoadCases` discovers and validates `.jsonc` files. Use `LoadCasesFromSources` for multiple roots; it preserves source order, sorts paths within each source, and rejects duplicate case names across sources. `Case[C]` carries the description, labels, and load-resolved `SuccessCode`; `WithCaseSkip` receives `CaseInfo` and runs before per-case harness creation, not before suite setup.
+- `SuiteLifecycle` manages shared resources; `SuiteCaseHarnessFactory` creates each case harness. `WithStatusCodec` configures fixture status parsing at load time; `WithErrorInspector` classifies invocation errors at run time. Both default to `AlwaysOKStatus()`: success is `OK`, and no errors are recognized.
+- Use `JSONHandler` for typed functions and `BindComponent` for typed methods on a component extracted from the harness. `MapRegistry` backs static handler maps; `ComposeRegistries` combines registries and rejects duplicate names. A handler can implement `StepKindValidator` to restrict the roles it accepts.
+- The six step kinds are `prepare`, `action`, `publish`, `await`, `verify`, and `cleanup`. Non-cleanup execution stops on an unrecoverable failure; cleanup still runs. Use `expect` with optional `expect_mode` (`exact` by default, or `partial`) to compare a response, or `expect_error` with a non-success `code` and optional `message_contains` to consume an invocation error and keep running. Framework errors, mismatches, retry exhaustion, and cleanup failures cannot satisfy expected error codes.
+- `await` can retry until a response or error matches. Give it a complete `retry` block (`timeout_ms`, `interval_ms`, optional `max_attempts`) or supply `WithDefaultAwaitRetry` at load time. An explicit block replaces the default rather than merging with it.
+- A step expectation lets you omit the case-level `assert`. For a successful case with `assert.response`, the default target is the last output-producing `action`; use `assert.response_from_step` for another step. A consumed `expect_error` produces no output.
+- Step templates work in requests, step expectations, and `assert.response`. For example, `"/orders/{{steps.create.response.id}}"` interpolates a scalar, while a string containing only one token preserves its JSON type. Step IDs cannot contain dots. To keep literal `{{steps.` text, write `\\{\\{steps.` in a JSONC string. Outputs are owned snapshots: `Handler.NormalizeResponse` followed by `NormalizeJSONValue`. Preserve any fields that later templates use.
+- Public raw JSON uses `encoding/json/jsontext.Value`. The library uses `encoding/json/v2`; `DecodeStrictJSON` rejects unknown members and trailing data. `DecodeExpectedJSON` and `NormalizeJSONValue` preserve numeric tokens as `JSONNumber`, with lexical equality (`1` and `1.0` differ). Use `ValidateExpectedJSON` and `MatchExpectedJSON` for custom JSON comparisons.
 
-For `await`, add a retry policy:
+See the [itestkit skill](docs/itestkit/SKILL.md) for precise fixture rules, the eleven supported matchers, and the example index.
 
-```jsonc
-{
-  "id": "wait-for-processing",
-  "kind": "await",
-  "handler": "AwaitOrderProcessed",
-  "request": { "order_id": "order-1" },
-  "retry": {
-    "timeout_ms": 5000,
-    "interval_ms": 100,
-    "max_attempts": 50
-  }
-}
+## Case parallelism
+
+`RunCases` is sequential by default. Use `WithParallelCases()` for up to 10 active cases per run or `WithParallelismLimit(n)` to enable parallel execution with a different limit. To cap several runs together, pass the same `NewParallelismLimiter(n)` to each via `WithParallelismLimiter`. A non-nil shared limiter overrides the local limit in either option order.
+
+An explicit `go test -parallel N` lowers the selected limit to `min(limit, N)` in both fail-fast and continue-on-failure modes. Omitting the flag leaves the limit unchanged, regardless of Go's default. The flag alone does not enable parallel cases.
+
+For example, run the [custom suite](docs/itestkit/examples/custom) in CI:
+
+```sh
+(cd docs/itestkit/examples && go test -race -p 2 -parallel 2 ./custom)
 ```
 
-A step request can use a response from an earlier step:
+The suite configures 8 slots but admits at most 2 cases at once. Independent runs each get their own limit unless they share a limiter. Separately, `-p 2` limits concurrent Go commands such as package test binaries, not cases inside them.
 
-```jsonc
-{
-  "id": "read-created-order",
-  "kind": "verify",
-  "handler": "GetOrder",
-  "request": {
-    "order_id": "{{steps.create.response.order_id}}"
-  }
-}
+## Presets and adapters
+
+| Package (relative to its module) | Use it for |
+| --- | --- |
+| `httpkit` | Call an in-process handler or live HTTP server with one fixture format. Supports binary and multipart requests, auth hooks, opt-in media type and wire metadata, NDJSON, SSE, and event-driven HTTP waits. |
+| `httpmock` | Plan, await, and verify outbound HTTP calls against default or named mocks. |
+| `sqlcheck` | Execute SQL and assert query results using `database/sql`. |
+| `queue/itest`, `queue/probe` | Publish inbound messages and plan or verify outbound broker messages without a broker SDK in the core. |
+| `testcalendar` | Preprocess date and timestamp macros against a fixed test clock. |
+| `github.com/n-r-w/itestkit/grpc/v2` | Register unary gRPC handlers, classify gRPC errors, normalize protobuf values, and run in-memory gRPC through `bufconn`. |
+| `github.com/n-r-w/itestkit/queue/kafka/v2` | Provision per-case Kafka topics, publish consumer inputs, and verify producer outputs against a shared suite broker. |
+
+See the [component guide](docs/itestkit/assets/components.md) for wiring and fixture fields, including [HTTP examples](docs/itestkit/examples/httpkit), [HTTP mock examples](docs/itestkit/examples/httpmock), and [SQL examples](docs/itestkit/examples/sqlcheck).
+
+## Repository checks
+
+From the repository root, run `task test` and `task lint` for the root, gRPC, and Kafka library modules, and `task deps:check` for root dependency isolation. Use `task fmt` to format Go code in the library modules.
+
+```sh
+# Fast tests in the isolated examples module:
+(cd docs/itestkit/examples && go test -race ./...)
+
+# Docker-dependent Kafka coverage (requires Docker):
+(cd queue/kafka && go test -race -tags=integration ./...)
+(cd docs/itestkit/examples && go test -race -tags=integration ./queue/inbound/... ./queue/outbound/...)
 ```
 
-## What you implement
+## Migrating from v1.6.0 to v2.0.0
 
-### `Handler`
+1. Switch to Go 1.27+ and use the module paths in [Install](#install). Change `github.com/n-r-w/itestkit` to `github.com/n-r-w/itestkit/v2` and update root preset imports. Move `github.com/n-r-w/itestkit/grpc` and its `bufconn` package to the separate gRPC module; replace `queue/kafkaproducer` with `github.com/n-r-w/itestkit/queue/kafka/v2`.
+2. Replace `Case[C, S]` with `Case[C]`. Convert status codecs and inspectors to string statuses; move the codec to `WithStatusCodec` on the loader and the inspector to `WithErrorInspector` on the runner. Use `SuiteCaseHarnessFactory` in place of `HarnessFactory`, and `NoopLifecycle()` when no suite resources are shared. Generated library mocks are now test-only.
+3. Replace handler `json.RawMessage` parameters with `jsontext.Value`, adopt `encoding/json/v2` and `JSONNumber`, and check numeric and zero-value serialization. Core no longer auto-normalizes protobuf; use the gRPC adapter or its normalization helpers explicitly.
+4. Check templates and assertions: rename step IDs containing dots, and preserve referenced fields in `NormalizeResponse` because templates now see normalized JSON rather than raw invocation values. Put response assertions on the steps that own them, use `expect_error` when later steps need to verify side effects, and move repeated retry policies into a loader default.
+5. Replace `httpserver` with `httpkit`; choose the transport and handle the error returned by `httpkit.NewRegistry`. Keep `capture_media_type` and `wire` off to avoid adding those fields to existing exact fixtures. Plan every HTTP mock target you verify, even when you expect zero calls.
 
-A handler binds one fixture operation to your code.
-
-```go
-type createOrderHandler struct{}
-
-func (createOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
-    var request CreateOrderRequest
-    if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
-        return nil, err
-    }
-    return &request, nil
-}
-
-func (createOrderHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
-    var response OrderResponse
-    if err := itestkit.DecodeStrictJSON(raw, &response); err != nil {
-        return nil, err
-    }
-    return &response, nil
-}
-
-func (createOrderHandler) Invoke(ctx context.Context, client *Client, request any) (any, error) {
-    typedRequest, ok := request.(*CreateOrderRequest)
-    if !ok {
-        return nil, fmt.Errorf("CreateOrder received invalid request type: %T", request)
-    }
-    return client.CreateOrder(ctx, typedRequest)
-}
-
-func (createOrderHandler) NormalizeResponse(response any) (any, error) {
-    return response, nil
-}
-```
-
-`NormalizeResponse` should return a stable value for comparison. Use it to remove volatile fields or convert transport-specific responses to simple Go values.
-
-### Suite and case lifecycle
-
-`RunCases` separates suite setup from per-case setup.
-
-- `SuiteLifecycle` starts and stops shared resources once for the whole case set.
-- `SuiteCaseHarnessFactory` creates the client or harness for one case.
-- `ErrorInspector` converts runtime errors to the same status type that fixtures use.
-- `StatusCodec` parses `assert.code` and returns the success status.
-
-## Assertions
-
-`assert.code` is always checked.
-
-For successful cases, `assert.response` is checked against a normalized step response. If `response_from_step` is empty, `itestkit` uses the last `action` step.
-
-`response_mode` values:
-
-- `exact` — the full normalized response must match. Use `{ "$present": true }` as an object field value to assert that the field exists with any value. The marker is not valid at the root or as an array element. A present field with `null` passes.
-- `partial` — object fields from `assert.response` must match, and extra object fields in the actual response are allowed. Use `{ "$present": true }` with the same rules as in `exact`. Use `{ "$absent": true }` as an object field value to assert that the field is absent from the normalized actual response. A present field, including `null`, fails.
-
-Semantic matcher objects are opt-in expected values and work in both modes:
-
-- `{ "$same_instant": "2026-05-30T10:00:00Z" }` — actual and expected values must be RFC3339 strings that represent the same instant.
-- `{ "$rfc3339": true }` — actual value must be an RFC3339 date-time string. Use it when only the format matters and the instant is dynamic.
-- `{ "$matches": "^trace-\\d+$" }` — actual value must be a string that matches the regular expression.
-- `{ "$not_empty": true }` — actual value must be a non-empty string, array, or object. `"   "` passes; `""`, `[]`, `{}`, `null`, numbers, and booleans fail.
-
-For expected errors, use `message_contains` when the error message is part of the contract.
-
-## Run options
-
-```go
-itestkit.RunCases(
-    t,
-    cases,
-    lifecycle,
-    caseFactory,
-    inspector,
-    codec,
-    itestkit.WithContinueOnFailure(),
-    itestkit.WithParallelCases(),
-    itestkit.WithParallelismLimit(20),
-)
-```
-
-Options:
-
-- `WithContinueOnFailure()` — run remaining cases after a failure;
-- `WithParallelCases()` — run cases in parallel;
-- `WithParallelismLimit(n)` — run cases in parallel with an explicit per-run limit;
-- `WithParallelismLimiter(limiter)` — run cases in parallel under a shared limit. Create one `itestkit.NewParallelismLimiter(n)` and pass the same instance to each concurrent `RunCases` call. The shared limit takes precedence over `WithParallelismLimit`; a nonpositive `n` uses `DefaultParallelCasesLimit`. In fail-fast mode, a case failure stops admission for its own run without canceling other runs that share the limiter.
-
-## Included helpers
-
-Core helpers:
-
-- `itestkit.NewMapRegistry` — registry backed by a map from handler name to handler;
-- `itestkit.DecodeStrictJSON` — JSON decoder that rejects unknown fields and trailing data;
-- `itestkit.DecodeExpectedJSON` — JSON decoder for marker-aware expectations in custom handlers;
-- `itestkit.MatchExpectedJSON` — compares expected JSON with JSON-safe actual data using `MatchModeExact` or `MatchModePartial`.
-
-Additional packages:
-
-- `github.com/n-r-w/itestkit/grpc` — gRPC handler helpers and protobuf JSON normalization;
-- `github.com/n-r-w/itestkit/grpc/bufconn` — in-memory gRPC server/client helpers;
-- `github.com/n-r-w/itestkit/httpmock` — JSONC-driven outbound HTTP mock server;
-- `github.com/n-r-w/itestkit/httpserver` — JSONC-driven calls to an in-process `net/http.Handler`;
-- `github.com/n-r-w/itestkit/testcalendar` — deterministic date and timestamp macros for JSONC cases;
-- `github.com/n-r-w/itestkit/queue/kafkaproducer` — Kafka producer test harness;
-- `github.com/n-r-w/itestkit/queue/itest` — ready-made queue step registry.
-
-## HTTP server helper
-
-Use `httpserver.NewRegistry` or `httpserver.NewCallHandler` when JSONC cases need to call an in-process `net/http.Handler`. The case harness must expose `HTTPHandler() http.Handler`.
-
-Preset handler:
-
-- `CallHTTP` — builds an HTTP request from JSONC, calls the handler, and normalizes the response.
-
-Request fields:
-
-- `method`, `path`, `query`, `headers`, `body`, `raw_body`;
-- `use_cookies` — attaches cookies stored from earlier responses in the same case;
-- `csrf.cookie`, `csrf.header` — copies one stored cookie value into one request header and fails if the header is already set manually;
-- `capture_headers`, `capture_cookies` — selects response headers and cookies for assertion. Requested absent headers are returned as empty arrays.
-
-Cookie reuse requires per-case state:
-
-```go
-type harness struct {
-    handler http.Handler
-    cookies *httpserver.CookieJar
-}
-
-func (h *harness) HTTPHandler() http.Handler { return h.handler }
-func (h *harness) HTTPCookieJar() *httpserver.CookieJar { return h.cookies }
-```
-
-See `docs/itestkit/examples/httpserver` for a complete JSONC example.
-
-## HTTP mock helper
-
-Use `httpmock.NewServer(t)` in a per-case harness when the system under test needs a base URL for outbound HTTP calls. For in-process requests, use `httpmock.NewHandler()` for planned responses or `httpmock.NewPassThroughHandler(handler)` to delegate matched requests to an existing `http.Handler`. Neither starts a listener, and `URL()` returns an empty string. Both support `WithMaxRequestBodyBytes` and the same planning and verification APIs.
-
-Expose `HTTPMock() *httpmock.Server` from the harness to use the preset handlers.
-
-Preset handlers:
-
-- `PlanHTTPCalls` — stores expected requests and stub responses;
-- `AwaitHTTPCalls` — checks whether planned requests have been observed;
-- `VerifyHTTPCalls` — performs the final request verification.
-
-Plan fields:
-
-- request match: `method`, `path`, `query`, `query_mode`, `headers`, `headers_mode`, `headers_present`, `body`, `body_subset`, `raw_body`, `expected_count`;
-- response stub: `response.status`, `response.headers`, `response.body`, `response.raw_body`;
-- ordering: `ordering` with values `strict` and `any`.
-
-Mode values:
-
-- `query_mode`: `exact`, `subset`; empty means `exact`;
-- `headers_mode`: `exact`, `subset`; empty means `exact`;
-- `headers_present` checks that headers exist without comparing their values;
-- `ordering`: `strict`, `any`; empty means `any`.
-
-Body rules:
-
-- `body` is exact JSON matching;
-- `body_subset` is JSON subset matching;
-- `raw_body` is exact string matching;
-- set only one of `body`, `body_subset`, and `raw_body` per request expectation.
-
-See `docs/itestkit/examples/httpmock` for a complete JSONC example.
-
-## LLM skill
-
-- `docs/itestkit/SKILL.md`
-- `docs/itestkit/examples/custom` — minimal custom integration;
-- `docs/itestkit/examples/grpc` — gRPC client integration;
-- `docs/itestkit/examples/extapigrpcadapter` — adapter-style gRPC target and dial options;
-- `docs/itestkit/examples/httpserver` — inbound HTTP handler flow;
-- `docs/itestkit/examples/httpmock` — outbound HTTP mock flow;
-- `docs/itestkit/examples/queue/inbound` — inbound queue flow;
-- `docs/itestkit/examples/queue/outbound` — outbound Kafka flow;
-- `docs/itestkit/examples/bookingcalendar` — calendar macros and fixed test time;
-- `docs/itestkit/examples/real` — project-like layout with service and integration tests.
+The MCP adapter (`mcp/v2`) and process helpers (`proc`) are deferred to v2.1; they are not part of v2.0.

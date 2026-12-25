@@ -1,23 +1,68 @@
 version: "3"
 
+vars:
+  MODULES: ['.', './grpc', './queue/kafka']
+  EXAMPLES_MODULE: './docs/itestkit/examples'
+  LINT_COMMAND: >-
+    golangci-lint run --config "{{.ROOT_DIR}}/.golangci.yml" &&
+    go run github.com/n-r-w/ifaceguard/cmd/ifaceguard@v1.1.1 --config "{{.ROOT_DIR}}/ifaceguard.cfg"
+
 tasks:
   test:
-    desc: "Run tests with race detector"
+    desc: "Run each module's tests with the race detector"
     cmds:
-      - go test -race ./...
+      - for: {var: MODULES}
+        task: module:run
+        vars: {MODULE: '{{.ITEM}}', COMMAND: 'go test -race ./...'}
 
   lint:
-    desc: "Run golangci-lint"
+    desc: "Run golangci-lint and ifaceguard in each module"
     cmds:
-      - golangci-lint run --config .golangci.yml
-      - |
-        if ! command -v ifaceguard >/dev/null 2>&1; then
-          go install github.com/n-r-w/ifaceguard/cmd/ifaceguard@latest
-        fi
-      - ifaceguard --config ifaceguard.cfg
+      - for: {var: MODULES}
+        task: module:run
+        vars: {MODULE: '{{.ITEM}}', COMMAND: '{{.LINT_COMMAND}}'}
+
+  test:examples:
+    desc: "Run the fast examples tests with the race detector"
+    cmds:
+      - task: module:run
+        vars: {MODULE: '{{.EXAMPLES_MODULE}}', COMMAND: 'go test -race ./...'}
+
+  lint:examples:
+    desc: "Run golangci-lint and ifaceguard in the examples module"
+    cmds:
+      - task: module:run
+        vars: {MODULE: '{{.EXAMPLES_MODULE}}', COMMAND: '{{.LINT_COMMAND}}'}
 
   fmt:
-    desc: "Format Go code"
+    desc: "Format Go code in each module"
     cmds:
-      - go fmt ./...
-      - goimports -w .
+      - for: {var: MODULES}
+        task: module:run
+        vars: {MODULE: '{{.ITEM}}', COMMAND: 'go fmt ./... && goimports -w .'}
+
+  deps:check:
+    desc: "Check that core is isolated from adapter SDKs and production mocks"
+    dir: '{{.ROOT_DIR}}'
+    env:
+      GOWORK: 'off'
+    cmds:
+      - |
+        modules=$(go list -m all) || exit 1
+        if printf '%s\n' "$modules" | grep -Ei 'protobuf|google\.golang\.org/grpc|ibm/sarama|testcontainers-go|docker/docker|opentelemetry|modelcontextprotocol/go-sdk'; then
+          echo 'Forbidden dependencies in the root module graph' >&2
+          exit 1
+        fi
+        packages=$(go list -deps ./...) || exit 1
+        if printf '%s\n' "$packages" | grep -Ei 'protobuf|grpc|sarama|testcontainers-go|go\.uber\.org/mock/gomock'; then
+          echo 'Forbidden dependencies in root non-test packages' >&2
+          exit 1
+        fi
+
+  module:run:
+    internal: true
+    dir: '{{.ROOT_DIR}}/{{.MODULE}}'
+    env:
+      GOWORK: '{{if eq .MODULE "."}}off{{else}}{{.GOWORK | default ""}}{{end}}'
+    cmds:
+      - '{{.COMMAND}}'

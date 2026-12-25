@@ -2,7 +2,8 @@ package itestkit
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"math"
 	"sort"
@@ -11,10 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// runnerEqualMethodValue checks that value equality without protobuf does not pass to cmp.Equal.
+// runnerEqualMethodValue models a response whose Equal method hides field differences.
 type runnerEqualMethodValue struct {
 	Value string
 }
@@ -22,12 +22,6 @@ type runnerEqualMethodValue struct {
 // Equal intentionally hides the difference in Value under cmp.Equal.
 func (runnerEqualMethodValue) Equal(runnerEqualMethodValue) bool {
 	return true
-}
-
-// runnerProtoStructValue checks a structure with a protobuf field and non-exportable state.
-type runnerProtoStructValue struct {
-	Response *wrapperspb.BytesValue
-	hidden   string
 }
 
 // runnerPresentMarkerStructResponse models a normalized response that keeps typed fields with JSON names.
@@ -41,12 +35,13 @@ type runnerPresentMarkerStructResponse struct {
 func TestRunCases_OrderAndDefaultActionAssertTarget(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	callOrder := make([]string, 0, 5)
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
@@ -79,9 +74,12 @@ func TestRunCases_OrderAndDefaultActionAssertTarget(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("s-prepare", StepKindPrepare, "Handler", handler, "prepare", nil),
 			newRunnerStep("s-action-1", StepKindAction, "Handler", handler, "action-1", nil),
@@ -92,14 +90,15 @@ func TestRunCases_OrderAndDefaultActionAssertTarget(t *testing.T) {
 		Assert: newRunnerAssert(testStatusOK, "", "action-2-out", ""),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 	require.Equal(t, []string{"prepare", "action-1", "verify", "action-2", "cleanup"}, callOrder)
 }
@@ -108,12 +107,13 @@ func TestRunCases_OrderAndDefaultActionAssertTarget(t *testing.T) {
 func TestRunCases_AssertResponseFromStep(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
 		func(_ context.Context, _ any, request any) (any, error) {
@@ -137,9 +137,12 @@ func TestRunCases_AssertResponseFromStep(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("a-1", StepKindAction, "Handler", handler, "first", nil),
 			newRunnerStep("a-2", StepKindAction, "Handler", handler, "last", nil),
@@ -147,14 +150,15 @@ func TestRunCases_AssertResponseFromStep(t *testing.T) {
 		Assert: newRunnerAssert(testStatusOK, "", "first-out", "a-1"),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 }
 
@@ -162,12 +166,13 @@ func TestRunCases_AssertResponseFromStep(t *testing.T) {
 func TestRunCases_AwaitRetryUntilSuccess(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	attempts := 0
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
@@ -186,9 +191,12 @@ func TestRunCases_AwaitRetryUntilSuccess(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep(
 				"await-1",
@@ -202,14 +210,15 @@ func TestRunCases_AwaitRetryUntilSuccess(t *testing.T) {
 		Assert: newRunnerAssert(testStatusOK, "", "ready", "await-1"),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 	require.Equal(t, 3, attempts)
 }
@@ -219,12 +228,13 @@ func TestRunCases_AwaitRetryUntilSuccess(t *testing.T) {
 func TestRunCases_AwaitRetryDeadlineAllowsFinalInvoke(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	attempts := 0
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
@@ -245,9 +255,12 @@ func TestRunCases_AwaitRetryDeadlineAllowsFinalInvoke(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep(
 				"await-1",
@@ -261,14 +274,15 @@ func TestRunCases_AwaitRetryDeadlineAllowsFinalInvoke(t *testing.T) {
 		Assert: newRunnerAssert(testStatusOK, "", "window-complete", "await-1"),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 	require.Equal(t, 2, attempts)
 }
@@ -277,12 +291,13 @@ func TestRunCases_AwaitRetryDeadlineAllowsFinalInvoke(t *testing.T) {
 func TestRunCases_PublishAwaitVerifyFlow(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	awaitAttempts := 0
 	callOrder := make([]string, 0, 4)
@@ -316,9 +331,12 @@ func TestRunCases_PublishAwaitVerifyFlow(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "publish-await-verify",
-		SourcePath: "cases/publish-await-verify.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "publish-await-verify",
+		SourcePath:  "cases/publish-await-verify.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("publish-1", StepKindPublish, "Handler", handler, "publish", nil),
 			newRunnerStep(
@@ -334,14 +352,15 @@ func TestRunCases_PublishAwaitVerifyFlow(t *testing.T) {
 		Assert: newRunnerAssert(testStatusOK, "", "state=processed", "verify-1"),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 	require.Equal(t, []string{"publish", "await", "await", "verify"}, callOrder)
 }
@@ -350,12 +369,13 @@ func TestRunCases_PublishAwaitVerifyFlow(t *testing.T) {
 func TestRunCases_AwaitRetryExhaustedIncludesPolicyAndState(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
 		func(_ context.Context, _ any, _ any) (any, error) {
@@ -363,9 +383,12 @@ func TestRunCases_AwaitRetryExhaustedIncludesPolicyAndState(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep(
 				"await-1",
@@ -379,7 +402,9 @@ func TestRunCases_AwaitRetryExhaustedIncludesPolicyAndState(t *testing.T) {
 		Assert: newRunnerAssert(testStatusOK, "", nil, ""),
 	}
 
-	err := runCase(t.Context(), t, testCase, factory, inspector, statusCodec, defaultRunCasesConfig())
+	// Act
+	err := runCase(t.Context(), t, testCase, factory, inspector, defaultRunCasesConfig())
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "step.id=await-1")
 	require.Contains(t, err.Error(), "kind=await")
@@ -388,21 +413,23 @@ func TestRunCases_AwaitRetryExhaustedIncludesPolicyAndState(t *testing.T) {
 	require.Contains(t, err.Error(), "interval_ms=1")
 	require.Contains(t, err.Error(), "max_attempts=2")
 	require.Contains(t, err.Error(), "last_error=still pending")
-	require.Contains(t, err.Error(), "last_response=pending-state")
+	require.Contains(t, err.Error(), `last_response="pending-state"`)
 }
 
 // TestRunCases_CleanupRunsOnFailure tests deterministic cleanup semantics when the main step fails.
 func TestRunCases_CleanupRunsOnFailure(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 	inspector.EXPECT().FromError(gomock.Any()).Times(1).Return(testStatusFailed, "boom message", true)
 
+	handler.EXPECT().NormalizeResponse(gomock.Any()).Times(3).DoAndReturn(identityResponse)
 	callOrder := make([]string, 0, 4)
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
 		func(_ context.Context, _ any, request any) (any, error) {
@@ -420,9 +447,12 @@ func TestRunCases_CleanupRunsOnFailure(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("prepare-1", StepKindPrepare, "Handler", handler, "prepare", nil),
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "action-fail", nil),
@@ -433,14 +463,15 @@ func TestRunCases_CleanupRunsOnFailure(t *testing.T) {
 		Assert: newRunnerAssert(testStatusFailed, "boom", nil, ""),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 	require.Equal(t, []string{"prepare", "action-fail", "cleanup-1", "cleanup-2"}, callOrder)
 }
@@ -449,12 +480,13 @@ func TestRunCases_CleanupRunsOnFailure(t *testing.T) {
 func TestRunCases_NormalizeSuccess(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
 		func(_ context.Context, _ any, _ any) (any, error) {
 			return []int{2, 1}, nil
@@ -472,29 +504,34 @@ func TestRunCases_NormalizeSuccess(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case",
-		SourcePath: "cases/case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case",
+		SourcePath:  "cases/case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "act", nil),
 		},
 		Assert: newRunnerAssert(testStatusOK, "", []int{1, 2}, ""),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 }
 
 // TestRunCases_ResponseMismatchDefaultOmitsFullResponse checks that without env switch
 // The discrepancy diagnostic remains compact and does not print the full actual answer.
 func TestRunCases_ResponseMismatchDefaultOmitsFullResponse(t *testing.T) {
+	// Arrange
 	t.Setenv("ITESTKIT_RESPONSE_DUMP", "")
 
 	actual := map[string]any{
@@ -506,10 +543,12 @@ func TestRunCases_ResponseMismatchDefaultOmitsFullResponse(t *testing.T) {
 		"unchanged": "keep me",
 	}
 
+	// Act
 	err := runResponseMismatchCase(t, actual, expected, applyRunCasesOptions(nil))
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "response mismatch (-want +got)")
-	require.False(t, json.Valid([]byte(err.Error())))
+	require.False(t, jsontext.Value(err.Error()).IsValid())
 }
 
 // TestRunCases_PartialResponseObjectSubset checks that the mode is `partial`
@@ -658,9 +697,10 @@ func TestRunCases_PartialResponseAbsentMarkerRequiresObjectField(t *testing.T) {
 func TestRunCases_PartialResponsePresentMarkerAllowsAnyFieldValue(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	actual := map[string]any{
 		"id":      "c5033d68-8142-42e6-89a7-410066d113cd",
-		"version": json.Number("12"),
+		"version": JSONNumber("12"),
 		"active":  true,
 		"meta": map[string]any{
 			"source": "api",
@@ -675,7 +715,9 @@ func TestRunCases_PartialResponsePresentMarkerAllowsAnyFieldValue(t *testing.T) 
 		"deleted_at": map[string]any{"$present": true},
 	}
 
+	// Act
 	err := runPartialResponseCase(t, actual, expected)
+	// Assert
 	require.NoError(t, err)
 }
 
@@ -754,12 +796,13 @@ func TestRunCases_PartialResponsePresentMarkerAllowsStructResponseFields(t *test
 func TestRunCases_ExactResponsePresentMarkerAllowsStructResponseFields(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := NewMockHandler[any](ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	actual := &runnerPresentMarkerStructResponse{
 		OrderID: "order-present-exact-struct",
@@ -768,7 +811,7 @@ func TestRunCases_ExactResponsePresentMarkerAllowsStructResponseFields(t *testin
 	}
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(1).Return("raw-actual-response", nil)
 	handler.EXPECT().DecodeExpectedResponse(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			var response runnerPresentMarkerStructResponse
 			if err := json.Unmarshal(raw, &response); err != nil {
 				return nil, err
@@ -786,9 +829,12 @@ func TestRunCases_ExactResponsePresentMarkerAllowsStructResponseFields(t *testin
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "exact-present-marker-struct-case",
-		SourcePath: "cases/exact-present-marker-struct-case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "exact-present-marker-struct-case",
+		SourcePath:  "cases/exact-present-marker-struct-case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "act", nil),
 		},
@@ -799,7 +845,9 @@ func TestRunCases_ExactResponsePresentMarkerAllowsStructResponseFields(t *testin
 		}, ""),
 	}
 
-	err := runCase(t.Context(), t, testCase, factory, inspector, statusCodec, defaultRunCasesConfig())
+	// Act
+	err := runCase(t.Context(), t, testCase, factory, inspector, defaultRunCasesConfig())
+	// Assert
 	require.NoError(t, err)
 }
 
@@ -976,7 +1024,7 @@ func TestRunCases_PartialResponseRFC3339MatcherRejectsInvalidValues(t *testing.T
 		errorKey string
 	}{
 		{name: "invalid timestamp", matcher: map[string]any{"$rfc3339": true}, actual: "2026-03-01 00:00:00+03:00", errorKey: "$rfc3339"},
-		{name: "non-string actual", matcher: map[string]any{"$rfc3339": true}, actual: json.Number("1"), errorKey: "$rfc3339"},
+		{name: "non-string actual", matcher: map[string]any{"$rfc3339": true}, actual: JSONNumber("1"), errorKey: "$rfc3339"},
 		{name: "false matcher argument", matcher: map[string]any{"$rfc3339": false}, actual: "2026-03-01T00:00:00+03:00", errorKey: "$rfc3339"},
 	}
 
@@ -1055,7 +1103,7 @@ func TestRunCases_PartialResponseNotEmptyMatcherRejectsEmptyAndUnsupportedValues
 		{name: "empty array", actual: []any{}},
 		{name: "empty object", actual: map[string]any{}},
 		{name: "null", actual: nil},
-		{name: "number", actual: json.Number("1")},
+		{name: "number", actual: JSONNumber("1")},
 		{name: "bool", actual: true},
 	}
 
@@ -1206,14 +1254,17 @@ func TestRunCases_PartialResponseMatchesTopLevelNull(t *testing.T) {
 func TestRunCases_PartialResponseKeepsJSONNumberLexeme(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	actual := map[string]any{
-		"price": json.Number("1"),
+		"price": JSONNumber("1"),
 	}
 	expected := map[string]any{
-		"price": json.Number("1.0"),
+		"price": JSONNumber("1.0"),
 	}
 
+	// Act
 	err := runPartialResponseCase(t, actual, expected)
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "$.price")
 	require.Contains(t, err.Error(), "value mismatch")
@@ -1224,14 +1275,17 @@ func TestRunCases_PartialResponseKeepsJSONNumberLexeme(t *testing.T) {
 func TestRunCases_PartialResponseMatchesSameJSONNumber(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	actual := map[string]any{
-		"price": json.Number("1"),
+		"price": JSONNumber("1"),
 	}
 	expected := map[string]any{
-		"price": json.Number("1"),
+		"price": JSONNumber("1"),
 	}
 
+	// Act
 	err := runPartialResponseCase(t, actual, expected)
+	// Assert
 	require.NoError(t, err)
 }
 
@@ -1240,6 +1294,7 @@ func TestRunCases_PartialResponseMatchesSameJSONNumber(t *testing.T) {
 func TestRunCases_PartialResponseChecksMessageContains(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	actual := map[string]any{
 		"status": "SERVING",
 	}
@@ -1247,13 +1302,15 @@ func TestRunCases_PartialResponseChecksMessageContains(t *testing.T) {
 		"status": "SERVING",
 	}
 
-	err := runPartialResponseCaseWithAssert(t, actual, Assert[testStatus]{
+	// Act
+	err := runPartialResponseCaseWithAssert(t, actual, Assert{
 		Code:             testStatusOK,
 		MessageContains:  "missing-text",
 		Response:         expected,
 		ResponseFromStep: "",
 		ResponseMode:     ResponseModePartial,
 	})
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expected successful response to contain")
 	require.Contains(t, err.Error(), "missing-text")
@@ -1264,6 +1321,7 @@ func TestRunCases_PartialResponseChecksMessageContains(t *testing.T) {
 func TestRunCases_InvalidResponseModeFromConstructedCase(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	actual := map[string]any{
 		"status": "SERVING",
 	}
@@ -1271,114 +1329,40 @@ func TestRunCases_InvalidResponseModeFromConstructedCase(t *testing.T) {
 		"status": "SERVING",
 	}
 
-	err := runPartialResponseCaseWithAssert(t, actual, Assert[testStatus]{
+	// Act
+	err := runPartialResponseCaseWithAssert(t, actual, Assert{
 		Code:             testStatusOK,
 		MessageContains:  "",
 		Response:         expected,
 		ResponseFromStep: "",
 		ResponseMode:     ResponseMode("invalid"),
 	})
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "field assert.response_mode")
 	require.Contains(t, err.Error(), "invalid")
 }
 
-// TestRunCases_ProtoNormalizedResponseUsesProtoEquality checks protobuf semantics
-// for the normalized responses that remained proto.Message.
-func TestRunCases_ProtoNormalizedResponseUsesProtoEquality(t *testing.T) {
+// TestRunCases_ResponseDiffWhenEqualMethodHidesMismatch checks diagnostics when custom equality hides a field change.
+func TestRunCases_ResponseDiffWhenEqualMethodHidesMismatch(t *testing.T) {
 	t.Parallel()
 
-	err := runResponseMismatchCase(t, wrapperspb.Bytes([]byte{}), wrapperspb.Bytes(nil), defaultRunCasesConfig())
-	require.NoError(t, err)
-}
+	// Arrange.
+	actual := runnerEqualMethodValue{Value: "actual"}
+	expected := runnerEqualMethodValue{Value: "expected"}
 
-// TestRunCases_ProtoNormalizedResponseMismatchReturnsDiff checks that protobuf is mismatched
-// returns diffs instead of an error constructing diffs on internal protobuf fields.
-func TestRunCases_ProtoNormalizedResponseMismatchReturnsDiff(t *testing.T) {
-	t.Parallel()
-
-	err := runResponseMismatchCase(t, wrapperspb.String("actual"), wrapperspb.String("expected"), defaultRunCasesConfig())
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "response mismatch (-want +got)")
-	require.Contains(t, err.Error(), "expected")
-	require.Contains(t, err.Error(), "actual")
-	require.NotContains(t, err.Error(), "cmp diff panic")
-	require.NotContains(t, err.Error(), "protocmp.Message")
-	require.NotContains(t, err.Error(), "Inverse(protocmp.Transform")
-	require.NotContains(t, err.Error(), "map[string]any")
-	require.NotContains(t, err.Error(), "[]any")
-	require.NotContains(t, err.Error(), "string(")
-}
-
-// TestRunCases_NestedProtoNormalizedResponseUsesProtoEquality checks protobuf semantics
-// for proto.Message inside a normalized composite value.
-func TestRunCases_NestedProtoNormalizedResponseUsesProtoEquality(t *testing.T) {
-	t.Parallel()
-
-	actual := map[string]any{
-		"response": wrapperspb.Bytes([]byte{}),
-	}
-	expected := map[string]any{
-		"response": wrapperspb.Bytes(nil),
-	}
-
+	// Act.
 	err := runResponseMismatchCase(t, actual, expected, defaultRunCasesConfig())
-	require.NoError(t, err)
-}
 
-// TestRunCases_StructProtoFieldUsesProtoEquality checks that the exported protobuf field
-// in the structure it is compared using protobuf semantics without false mismatches in non-exported fields.
-func TestRunCases_StructProtoFieldUsesProtoEquality(t *testing.T) {
-	t.Parallel()
-
-	actual := runnerProtoStructValue{
-		Response: wrapperspb.Bytes([]byte{}),
-		hidden:   "same",
-	}
-	expected := runnerProtoStructValue{
-		Response: wrapperspb.Bytes(nil),
-		hidden:   "same",
-	}
-
-	err := runResponseMismatchCase(t, actual, expected, defaultRunCasesConfig())
-	require.NoError(t, err)
-}
-
-// TestRunCases_StructProtoFieldIgnoresUnexportedState checks that unexported fields
-// structures are not included in the JSON-like comparison of the response with protobuf.
-func TestRunCases_StructProtoFieldIgnoresUnexportedState(t *testing.T) {
-	t.Parallel()
-
-	actual := runnerProtoStructValue{
-		Response: wrapperspb.Bytes([]byte{}),
-		hidden:   "actual",
-	}
-	expected := runnerProtoStructValue{
-		Response: wrapperspb.Bytes(nil),
-		hidden:   "expected",
-	}
-
-	err := runResponseMismatchCase(t, actual, expected, defaultRunCasesConfig())
-	require.NoError(t, err)
-}
-
-// TestRunCases_NonProtoNormalizedResponseKeepsDeepEqual checks that responses are without protobuf
-// Don't start using cmp.Equal to solve equality.
-func TestRunCases_NonProtoNormalizedResponseKeepsDeepEqual(t *testing.T) {
-	t.Parallel()
-
-	err := runResponseMismatchCase(
-		t,
-		runnerEqualMethodValue{Value: "actual"},
-		runnerEqualMethodValue{Value: "expected"},
-		defaultRunCasesConfig(),
-	)
-	require.Error(t, err)
+	// Assert.
+	require.ErrorContains(t, err, `-  "Value": "expected"`)
+	require.ErrorContains(t, err, `+  "Value": "actual"`)
 }
 
 // TestRunCases_ResponseDumpEnvReturnsJSONBetweenMarkers checks JSON dump output
 // between markers for the selected case when there is a discrepancy with the fixture.
 func TestRunCases_ResponseDumpEnvReturnsJSONBetweenMarkers(t *testing.T) {
+	// Arrange
 	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-mismatch-case")
 
 	actual := map[string]any{
@@ -1393,12 +1377,14 @@ func TestRunCases_ResponseDumpEnvReturnsJSONBetweenMarkers(t *testing.T) {
 		"unchanged": "keep me",
 	}
 
+	// Act
 	err := runResponseMismatchCase(t, actual, expected, applyRunCasesOptions(nil))
+	// Assert
 	require.Error(t, err)
 
 	errText := err.Error()
 	dumpJSON := extractResponseDumpJSON(t, errText)
-	require.True(t, json.Valid([]byte(dumpJSON)))
+	require.True(t, jsontext.Value(dumpJSON).IsValid())
 	require.Contains(t, dumpJSON, `"details": {`)
 	require.Contains(t, dumpJSON, `"normalized_only": "visible"`)
 	require.Contains(t, dumpJSON, `"unchanged": "keep me"`)
@@ -1409,6 +1395,7 @@ func TestRunCases_ResponseDumpEnvReturnsJSONBetweenMarkers(t *testing.T) {
 // TestRunCases_ResponseDumpEnvReturnsJSONForMatchingResponse checks that dump mode
 // outputs the actual answer even if there is a complete match with the fixture.
 func TestRunCases_ResponseDumpEnvReturnsJSONForMatchingResponse(t *testing.T) {
+	// Arrange
 	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-mismatch-case")
 
 	actual := map[string]any{
@@ -1420,43 +1407,31 @@ func TestRunCases_ResponseDumpEnvReturnsJSONForMatchingResponse(t *testing.T) {
 		"unchanged": "keep me",
 	}
 
+	// Act
 	err := runResponseMismatchCase(t, actual, expected, applyRunCasesOptions(nil))
+	// Assert
 	require.Error(t, err)
 
 	errText := err.Error()
 	dumpJSON := extractResponseDumpJSON(t, errText)
-	require.True(t, json.Valid([]byte(dumpJSON)))
+	require.True(t, jsontext.Value(dumpJSON).IsValid())
 	require.Contains(t, dumpJSON, `"status": "ok"`)
 	require.Contains(t, dumpJSON, `"unchanged": "keep me"`)
 	require.NotContains(t, errText, "response mismatch")
 }
 
-// TestRunCases_ResponseDumpEnvReturnsProtoAsJSON checks that dump mode
-// outputs proto.Message as a JSON representation of the response without internal protobuf fields.
-func TestRunCases_ResponseDumpEnvReturnsProtoAsJSON(t *testing.T) {
-	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-mismatch-case")
-
-	err := runResponseMismatchCase(t, wrapperspb.String("actual"), wrapperspb.String("expected"), applyRunCasesOptions(nil))
-	require.Error(t, err)
-
-	dumpJSON := extractResponseDumpJSON(t, err.Error())
-	require.JSONEq(t, `"actual"`, dumpJSON)
-	require.NotContains(t, dumpJSON, "state")
-	require.NotContains(t, dumpJSON, "sizeCache")
-	require.NotContains(t, dumpJSON, "unknownFields")
-}
-
 // TestRunCases_ResponseDumpEnvSkipsExpectedResponseNormalization checks that dump mode
 // does not depend on assert.response and removes the actual response without comparing it to the fixture.
 func TestRunCases_ResponseDumpEnvSkipsExpectedResponseNormalization(t *testing.T) {
+	// Arrange
 	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-dump-case")
 
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(1).Return("raw-actual-response", nil)
 	handler.EXPECT().NormalizeResponse("raw-actual-response").Times(1).Return(map[string]any{
@@ -1464,16 +1439,21 @@ func TestRunCases_ResponseDumpEnvSkipsExpectedResponseNormalization(t *testing.T
 	}, nil)
 	handler.EXPECT().NormalizeResponse("broken-fixture-response").Times(0)
 
-	testCase := Case[any, testStatus]{
-		Name:       "response-dump-case",
-		SourcePath: "cases/response-dump-case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "response-dump-case",
+		SourcePath:  "cases/response-dump-case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "act", nil),
 		},
 		Assert: newRunnerAssert(testStatusOK, "", "broken-fixture-response", ""),
 	}
 
-	err := runCase(t.Context(), t, testCase, factory, inspector, statusCodec, applyRunCasesOptions(nil))
+	// Act
+	err := runCase(t.Context(), t, testCase, factory, inspector, applyRunCasesOptions(nil))
+	// Assert
 	require.Error(t, err)
 
 	dumpJSON := extractResponseDumpJSON(t, err.Error())
@@ -1483,6 +1463,7 @@ func TestRunCases_ResponseDumpEnvSkipsExpectedResponseNormalization(t *testing.T
 // TestRunCases_ResponseMismatchEnvReportsJSONMarshalError checks that the error
 // Serialization of diagnostic JSON is returned from dump mode.
 func TestRunCases_ResponseMismatchEnvReportsJSONMarshalError(t *testing.T) {
+	// Arrange
 	t.Setenv("ITESTKIT_RESPONSE_DUMP", "response-mismatch-case")
 
 	actual := map[string]any{
@@ -1492,11 +1473,13 @@ func TestRunCases_ResponseMismatchEnvReportsJSONMarshalError(t *testing.T) {
 		"price": float64(100),
 	}
 
+	// Act
 	err := runResponseMismatchCase(t, actual, expected, applyRunCasesOptions(nil))
+	// Assert
 	require.Error(t, err)
 
 	errText := err.Error()
-	require.Contains(t, errText, "response dump failed:")
+	require.Contains(t, errText, "project actual response")
 	require.Contains(t, errText, "unsupported value: +Inf")
 	require.NotContains(t, errText, "response mismatch")
 }
@@ -1505,13 +1488,14 @@ func TestRunCases_ResponseMismatchEnvReportsJSONMarshalError(t *testing.T) {
 func TestRunCases_DynamicRequestTemplateSuccess(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	sourceHandler := NewMockHandler[any](ctrl)
 	dynamicHandler := NewMockHandler[any](ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	sourceHandler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
 		func(_ context.Context, _ any, request any) (any, error) {
@@ -1524,8 +1508,9 @@ func TestRunCases_DynamicRequestTemplateSuccess(t *testing.T) {
 			}, nil
 		},
 	)
+	sourceHandler.EXPECT().NormalizeResponse(gomock.Any()).Times(1).DoAndReturn(identityResponse)
 	dynamicHandler.EXPECT().DecodeRequest(gomock.Any()).Times(1).DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
@@ -1550,9 +1535,12 @@ func TestRunCases_DynamicRequestTemplateSuccess(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "dynamic-request-case",
-		SourcePath: "cases/dynamic-request-case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "dynamic-request-case",
+		SourcePath:  "cases/dynamic-request-case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Source", sourceHandler, "action-request", nil),
 			newRunnerStep(
@@ -1560,26 +1548,25 @@ func TestRunCases_DynamicRequestTemplateSuccess(t *testing.T) {
 				StepKindVerify,
 				"Dynamic",
 				dynamicHandler,
-				stepDynamicRequest{
-					raw: json.RawMessage(`{
-						"order_id":"{{steps.action-1.response.order_id}}",
-						"amount":"{{steps.action-1.response.amount}}"
-					}`),
-				},
+				mustLoadRunnerRequest(t, dynamicHandler, jsontext.Value(`{
+					"order_id":"{{steps.action-1.response.order_id}}",
+					"amount":"{{steps.action-1.response.amount}}"
+				}`)),
 				nil,
 			),
 		},
 		Assert: newRunnerAssert(testStatusOK, "", "verified", "verify-1"),
 	}
 
+	// Act
 	err := executeCases(
 		t,
-		[]Case[any, testStatus]{testCase},
+		[]Case[any]{testCase},
 		factory,
 		inspector,
-		statusCodec,
 		defaultRunCasesConfig(),
 	)
+	// Assert
 	require.NoError(t, err)
 }
 
@@ -1587,35 +1574,41 @@ func TestRunCases_DynamicRequestTemplateSuccess(t *testing.T) {
 func TestRunCases_DynamicRequestTemplateMissingOutput(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
 	handler := NewMockHandler[any](ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
 
 	handler.EXPECT().DecodeRequest(gomock.Any()).Times(0)
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
-	testCase := Case[any, testStatus]{
-		Name:       "dynamic-request-missing-output",
-		SourcePath: "cases/dynamic-request-missing-output.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "dynamic-request-missing-output",
+		SourcePath:  "cases/dynamic-request-missing-output.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep(
 				"verify-1",
 				StepKindVerify,
 				"Dynamic",
 				handler,
-				stepDynamicRequest{raw: json.RawMessage(`{"order_id":"{{steps.missing-step.response.order_id}}"}`)},
+				mustLoadRunnerRequest(t, handler, jsontext.Value(`{"order_id":"{{steps.missing-step.response.order_id}}"}`)),
 				nil,
 			),
 		},
 		Assert: newRunnerAssert(testStatusOK, "", "unused", "verify-1"),
 	}
 
-	err := runCase(t.Context(), t, testCase, factory, nil, statusCodec, defaultRunCasesConfig())
+	// Act
+	err := runCase(t.Context(), t, testCase, factory, nil, defaultRunCasesConfig())
+	// Assert
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "resolve request")
-	require.Contains(t, err.Error(), "request template references step \"missing-step\"")
+	require.Contains(t, err.Error(), "references step \"missing-step\"")
 }
 
 // TestWithSuiteLifecycle_TeardownOnPanic checks for teardown even when panicking inside runner-callback.
@@ -1638,9 +1631,10 @@ func TestWithSuiteLifecycle_TeardownOnPanic(t *testing.T) {
 func TestRunCases_SuiteSetupTeardownOnce(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	inspector := NewMockErrorInspector(ctrl)
 	handler := newMockHandler(t, ctrl)
 
 	suiteLog := make([]string, 0, 2)
@@ -1675,18 +1669,24 @@ func TestRunCases_SuiteSetupTeardownOnce(t *testing.T) {
 		},
 	)
 
-	testCases := []Case[any, testStatus]{
+	testCases := []Case[any]{
 		{
-			Name:       "case-1",
-			SourcePath: "cases/case-1.jsonc",
+			SuccessCode: testStatusOK,
+			Description: "",
+			Labels:      nil,
+			Name:        "case-1",
+			SourcePath:  "cases/case-1.jsonc",
 			Steps: []Step[any]{
 				newRunnerStep("a-1", StepKindAction, "Handler", handler, "case-1-action", nil),
 			},
 			Assert: newRunnerAssert(testStatusOK, "", "case-1-action", "a-1"),
 		},
 		{
-			Name:       "case-2",
-			SourcePath: "cases/case-2.jsonc",
+			SuccessCode: testStatusOK,
+			Description: "",
+			Labels:      nil,
+			Name:        "case-2",
+			SourcePath:  "cases/case-2.jsonc",
 			Steps: []Step[any]{
 				newRunnerStep("a-2", StepKindAction, "Handler", handler, "case-2-action", nil),
 			},
@@ -1694,7 +1694,9 @@ func TestRunCases_SuiteSetupTeardownOnce(t *testing.T) {
 		},
 	}
 
-	RunCases(t, testCases, lifecycle, caseFactory, inspector, statusCodec)
+	// Act
+	RunCases(t, testCases, lifecycle, caseFactory, WithErrorInspector(inspector))
+	// Assert
 	require.Equal(t, []string{"case-1-action", "case-2-action"}, suiteLog)
 }
 
@@ -1703,8 +1705,8 @@ func TestRunCases_SuiteTeardownRunsOnFailure(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	inspector := NewMockErrorInspector(ctrl)
 	handler := newMockHandler(t, ctrl)
 
 	suiteContext := "suite"
@@ -1721,9 +1723,12 @@ func TestRunCases_SuiteTeardownRunsOnFailure(t *testing.T) {
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "case-fail",
-		SourcePath: "cases/case-fail.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "case-fail",
+		SourcePath:  "cases/case-fail.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("a-1", StepKindAction, "Handler", handler, "action", nil),
 		},
@@ -1736,7 +1741,7 @@ func TestRunCases_SuiteTeardownRunsOnFailure(t *testing.T) {
 			caseFactory:  caseFactory,
 		}
 
-		return runCase(t.Context(), t, testCase, harnessFactory, inspector, statusCodec, defaultRunCasesConfig())
+		return runCase(t.Context(), t, testCase, harnessFactory, inspector, defaultRunCasesConfig())
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unexpected error")
@@ -1746,15 +1751,17 @@ func TestRunCases_SuiteTeardownRunsOnFailure(t *testing.T) {
 func TestExecuteCasesWithRunner_FailFastStopsAfterFirstFailure(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	calls := make([]string, 0, 3)
-	cases := []Case[any, testStatus]{
+	cases := []Case[any]{
 		newRunnerPolicyTestCase("case-1"),
 		newRunnerPolicyTestCase("case-2"),
 		newRunnerPolicyTestCase("case-3"),
 	}
 	config := defaultRunCasesConfig()
 
-	err := executeCasesWithRunner(context.Background(), cases, func(_ context.Context, testCase Case[any, testStatus]) error {
+	// Act
+	err := executeCasesWithRunner(context.Background(), cases, func(_ context.Context, testCase Case[any]) error {
 		calls = append(calls, testCase.Name)
 		if testCase.Name == "case-1" {
 			return errors.New("boom-1")
@@ -1763,6 +1770,7 @@ func TestExecuteCasesWithRunner_FailFastStopsAfterFirstFailure(t *testing.T) {
 		return nil
 	}, config)
 
+	// Assert
 	require.Error(t, err)
 	require.Equal(t, []string{"case-1"}, calls)
 	require.Contains(t, err.Error(), "boom-1")
@@ -1772,8 +1780,9 @@ func TestExecuteCasesWithRunner_FailFastStopsAfterFirstFailure(t *testing.T) {
 func TestExecuteCasesWithRunner_ContinueCollectsAllFailures(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	calls := make([]string, 0, 3)
-	cases := []Case[any, testStatus]{
+	cases := []Case[any]{
 		newRunnerPolicyTestCase("case-1"),
 		newRunnerPolicyTestCase("case-2"),
 		newRunnerPolicyTestCase("case-3"),
@@ -1781,7 +1790,8 @@ func TestExecuteCasesWithRunner_ContinueCollectsAllFailures(t *testing.T) {
 	config := defaultRunCasesConfig()
 	config.failFast = false
 
-	err := executeCasesWithRunner(context.Background(), cases, func(_ context.Context, testCase Case[any, testStatus]) error {
+	// Act
+	err := executeCasesWithRunner(context.Background(), cases, func(_ context.Context, testCase Case[any]) error {
 		calls = append(calls, testCase.Name)
 		switch testCase.Name {
 		case "case-1":
@@ -1793,6 +1803,7 @@ func TestExecuteCasesWithRunner_ContinueCollectsAllFailures(t *testing.T) {
 		}
 	}, config)
 
+	// Assert
 	require.Error(t, err)
 	require.Equal(t, []string{"case-1", "case-2", "case-3"}, calls)
 
@@ -1808,13 +1819,13 @@ func TestExecuteCasesWithRunner_ContinueCollectsAllFailures(t *testing.T) {
 func TestExecuteCases_ParallelContinueReturnsAggregatedError(t *testing.T) {
 	t.Parallel()
 
+	// Arrange
 	ctrl := gomock.NewController(t)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(2).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(2).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
-	cases := []Case[any, testStatus]{
+	cases := []Case[any]{
 		newRunnerPolicyTestCase("case-1"),
 		newRunnerPolicyTestCase("case-2"),
 	}
@@ -1823,7 +1834,9 @@ func TestExecuteCases_ParallelContinueReturnsAggregatedError(t *testing.T) {
 	config.failFast = false
 	config.parallelismLimit = 2
 
-	executionErr := runParallelExecuteCasesSubtest(t, cases, factory, inspector, statusCodec, config)
+	// Act
+	executionErr := runParallelExecuteCasesSubtest(t, cases, factory, inspector, config)
+	// Assert
 	require.Error(t, executionErr)
 	require.Contains(t, executionErr.Error(), "--- CASE \"case-1\" FAILED")
 	require.Contains(t, executionErr.Error(), "--- CASE \"case-2\" FAILED")
@@ -1832,6 +1845,9 @@ func TestExecuteCases_ParallelContinueReturnsAggregatedError(t *testing.T) {
 // TestApplyRunCasesOptions_NilParallelismLimiter checks that a nil limiter leaves execution sequential.
 func TestApplyRunCasesOptions_NilParallelismLimiter(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	// Arrange.
 	option := WithParallelismLimiter(nil)
@@ -1869,6 +1885,9 @@ func TestApplyRunCasesOptions_ParallelismLimiterOrder(t *testing.T) {
 // TestApplyRunCasesOptions_ParallelLimit tests the setting of the parallelism limit.
 func TestApplyRunCasesOptions_ParallelLimit(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	config := applyRunCasesOptions([]RunCasesOption{WithParallelismLimit(3)})
 
@@ -1879,6 +1898,9 @@ func TestApplyRunCasesOptions_ParallelLimit(t *testing.T) {
 // TestApplyRunCasesOptions_ParallelLimitFallback checks the fallback against the default limit.
 func TestApplyRunCasesOptions_ParallelLimitFallback(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	config := applyRunCasesOptions([]RunCasesOption{WithParallelismLimit(0)})
 
@@ -1913,10 +1935,9 @@ func TestExecuteCases_ResponseDumpCaseNotFoundSkipsPackage(t *testing.T) {
 	config := defaultRunCasesConfig()
 	config.responseDumpCaseName = "missing-case"
 
-	err := executeCases[any, testStatus](
+	err := executeCases[any](
 		t,
-		[]Case[any, testStatus]{newRunnerPolicyTestCase("existing-case")},
-		nil,
+		[]Case[any]{newRunnerPolicyTestCase("existing-case")},
 		nil,
 		nil,
 		config,
@@ -1928,17 +1949,17 @@ func TestExecuteCases_ResponseDumpCaseNotFoundSkipsPackage(t *testing.T) {
 // runParallelExecuteCasesSubtest runs executeCases in a separate subtest to collect the aggregated error from t.Run.
 func runParallelExecuteCasesSubtest(
 	t *testing.T,
-	cases []Case[any, testStatus],
-	factory HarnessFactory[any],
-	inspector ErrorInspector[testStatus],
-	statusCodec StatusCodec[testStatus],
+	cases []Case[any],
+	factory harnessFactory[any],
+	inspector ErrorInspector,
+
 	config runCasesConfig,
 ) error {
 	t.Helper()
 
 	var executionErr error
 	if ok := t.Run("parallel-run", func(t *testing.T) {
-		executionErr = executeCases(t, cases, factory, inspector, statusCodec, config)
+		executionErr = executeCases(t, cases, factory, inspector, config)
 	}); !ok {
 		t.FailNow()
 	}
@@ -1947,10 +1968,13 @@ func runParallelExecuteCasesSubtest(
 }
 
 // newRunnerPolicyTestCase creates a minimally valid case for run policy tests.
-func newRunnerPolicyTestCase(name string) Case[any, testStatus] {
-	return Case[any, testStatus]{
-		Name:       name,
-		SourcePath: "cases/" + name + ".jsonc",
+func newRunnerPolicyTestCase(name string) Case[any] {
+	return Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        name,
+		SourcePath:  "cases/" + name + ".jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("policy-action", StepKindAction, "Policy", nil, nil, nil),
 		},
@@ -1964,10 +1988,10 @@ func runExactPresentMarkerCase(t *testing.T, actualNormalized, expectedTemplate 
 
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(1).Return("raw-actual-response", nil)
 	handler.EXPECT().NormalizeResponse(gomock.Any()).AnyTimes().DoAndReturn(
@@ -1980,16 +2004,19 @@ func runExactPresentMarkerCase(t *testing.T, actualNormalized, expectedTemplate 
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "exact-present-marker-case",
-		SourcePath: "cases/exact-present-marker-case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "exact-present-marker-case",
+		SourcePath:  "cases/exact-present-marker-case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "act", nil),
 		},
 		Assert: newRunnerAssert(testStatusOK, "", expectedTemplate, ""),
 	}
 
-	return runCase(t.Context(), t, testCase, factory, inspector, statusCodec, defaultRunCasesConfig())
+	return runCase(t.Context(), t, testCase, factory, inspector, defaultRunCasesConfig())
 }
 
 // runResponseMismatchCase runs a minimal case with mismatched normalized responses.
@@ -1998,10 +2025,10 @@ func runResponseMismatchCase(t *testing.T, actualNormalized, expectedNormalized 
 
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(1).Return("raw-actual-response", nil)
 	handler.EXPECT().NormalizeResponse(gomock.Any()).AnyTimes().DoAndReturn(
@@ -2017,23 +2044,26 @@ func runResponseMismatchCase(t *testing.T, actualNormalized, expectedNormalized 
 		},
 	)
 
-	testCase := Case[any, testStatus]{
-		Name:       "response-mismatch-case",
-		SourcePath: "cases/response-mismatch-case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "response-mismatch-case",
+		SourcePath:  "cases/response-mismatch-case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "act", nil),
 		},
 		Assert: newRunnerAssert(testStatusOK, "", "fixture-expected-response", ""),
 	}
 
-	return runCase(t.Context(), t, testCase, factory, inspector, statusCodec, config)
+	return runCase(t.Context(), t, testCase, factory, inspector, config)
 }
 
 // runPartialResponseCase runs a minimal case with response comparison in `partial` mode.
 func runPartialResponseCase(t *testing.T, actualNormalized, expectedPartial any) error {
 	t.Helper()
 
-	return runPartialResponseCaseWithAssert(t, actualNormalized, Assert[testStatus]{
+	return runPartialResponseCaseWithAssert(t, actualNormalized, Assert{
 		Code:             testStatusOK,
 		MessageContains:  "",
 		Response:         expectedPartial,
@@ -2043,30 +2073,33 @@ func runPartialResponseCase(t *testing.T, actualNormalized, expectedPartial any)
 }
 
 // runPartialResponseCaseWithAssert runs a minimal case with the given assert block.
-func runPartialResponseCaseWithAssert(t *testing.T, actualNormalized any, assertion Assert[testStatus]) error {
+func runPartialResponseCaseWithAssert(t *testing.T, actualNormalized any, assertion Assert) error {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
 	handler := newMockHandler(t, ctrl)
-	statusCodec := newMockStatusCodec(t, ctrl)
-	factory := NewMockHarnessFactory[any](ctrl)
-	factory.EXPECT().New(gomock.Any()).Times(1).Return(nil)
-	inspector := NewMockErrorInspector[testStatus](ctrl)
+
+	factory := newMockHarnessFactory(ctrl)
+	factory.EXPECT().NewCaseHarness(gomock.Any(), struct{}{}).Times(1).Return(nil)
+	inspector := NewMockErrorInspector(ctrl)
 
 	handler.EXPECT().Invoke(gomock.Any(), gomock.Any(), gomock.Any()).Times(1).Return("raw-actual-response", nil)
 	handler.EXPECT().NormalizeResponse("raw-actual-response").Times(1).Return(actualNormalized, nil)
 	handler.EXPECT().NormalizeResponse(assertion.Response).Times(0)
 
-	testCase := Case[any, testStatus]{
-		Name:       "partial-response-case",
-		SourcePath: "cases/partial-response-case.jsonc",
+	testCase := Case[any]{
+		SuccessCode: testStatusOK,
+		Description: "",
+		Labels:      nil,
+		Name:        "partial-response-case",
+		SourcePath:  "cases/partial-response-case.jsonc",
 		Steps: []Step[any]{
 			newRunnerStep("action-1", StepKindAction, "Handler", handler, "act", nil),
 		},
 		Assert: assertion,
 	}
 
-	return runCase(t.Context(), t, testCase, factory, inspector, statusCodec, defaultRunCasesConfig())
+	return runCase(t.Context(), t, testCase, factory, inspector, defaultRunCasesConfig())
 }
 
 // extractResponseDumpJSON returns JSON between dump mode markers.
@@ -2086,6 +2119,14 @@ func extractResponseDumpJSON(t *testing.T, output string) string {
 	return strings.TrimSpace(output[begin : begin+end])
 }
 
+// mustLoadRunnerRequest compiles a fixture request used by the internal runner tests.
+func mustLoadRunnerRequest(t *testing.T, handler Handler[any], raw jsontext.Value) any {
+	t.Helper()
+	request, err := loadRequest(raw, handler)
+	require.NoError(t, err)
+	return request
+}
+
 // newRunnerStep creates a fully populated Step for runner tests.
 func newRunnerStep(
 	id string,
@@ -2102,12 +2143,15 @@ func newRunnerStep(
 		Handler:     handler,
 		Request:     request,
 		Retry:       retry,
+		expect:      nil,
+		expectMode:  "",
+		expectError: nil,
 	}
 }
 
 // newRunnerAssert creates a fully populated Assert for runner tests.
-func newRunnerAssert(code testStatus, messageContains string, response any, responseFromStep string) Assert[testStatus] {
-	return Assert[testStatus]{
+func newRunnerAssert(code testStatus, messageContains string, response any, responseFromStep string) Assert {
+	return Assert{
 		Code:             code,
 		MessageContains:  messageContains,
 		Response:         response,

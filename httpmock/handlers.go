@@ -2,10 +2,11 @@ package httpmock
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 const (
@@ -17,137 +18,177 @@ const (
 	VerifyHTTPCallsHandlerName = "VerifyHTTPCalls"
 )
 
+// serverProvider supplies a default mock for untargeted requests.
 type serverProvider interface {
 	HTTPMock() *Server
 }
 
-type emptyRequest struct{}
-
-// PlanHTTPCallsHandler stores the HTTP call plan in the case server.
-type PlanHTTPCallsHandler[C serverProvider] struct{}
-
-// AwaitHTTPCallsHandler checks the current HTTP call state.
-type AwaitHTTPCallsHandler[C serverProvider] struct{}
-
-// VerifyHTTPCallsHandler checks the final HTTP call state.
-type VerifyHTTPCallsHandler[C serverProvider] struct{}
-
-var _ itestkit.Handler[serverProvider] = PlanHTTPCallsHandler[serverProvider]{}
-var _ itestkit.Handler[serverProvider] = AwaitHTTPCallsHandler[serverProvider]{}
-var _ itestkit.Handler[serverProvider] = VerifyHTTPCallsHandler[serverProvider]{}
-
-// DecodeRequest decodes a planned HTTP call set.
-func (PlanHTTPCallsHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
-	var plan Plan
-	if err := itestkit.DecodeStrictJSON(raw, &plan); err != nil {
-		return nil, err
-	}
-	normalized, err := normalizePlan(plan)
-	if err != nil {
-		return nil, err
-	}
-	return normalized, nil
+// namedServerProvider supplies a mock for a fixture target.
+type namedServerProvider interface {
+	HTTPMockByName(name string) (*Server, error)
 }
 
-// DecodeExpectedResponse decodes the expected plan response.
-func (PlanHTTPCallsHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 {
-		return &PlanHTTPCallsResponse{}, nil
+// resolveServer chooses the provider contract required by the fixture target.
+func resolveServer(harness any, target string) (*Server, error) {
+	if target == "" {
+		provider, ok := harness.(serverProvider)
+		if !ok {
+			return nil, errors.New("httpmock harness does not provide a default server")
+		}
+		server := provider.HTTPMock()
+		if server == nil {
+			return nil, errors.New("default httpmock server is nil")
+		}
+		return server, nil
 	}
-	var response PlanHTTPCallsResponse
-	if err := itestkit.DecodeStrictJSON(raw, &response); err != nil {
-		return nil, err
-	}
-	return &response, nil
-}
 
-// Invoke stores the plan in the case server.
-func (PlanHTTPCallsHandler[C]) Invoke(ctx context.Context, client C, request any) (any, error) {
-	plan, ok := request.(Plan)
+	provider, ok := harness.(namedServerProvider)
 	if !ok {
-		return nil, fmt.Errorf("PlanHTTPCalls received invalid request type: %T", request)
+		return nil, fmt.Errorf("httpmock harness does not provide named servers (target %q)", target)
 	}
-	if err := client.HTTPMock().Plan(ctx, plan); err != nil {
-		return nil, err
+	server, err := provider.HTTPMockByName(target)
+	if err != nil {
+		return nil, fmt.Errorf("resolve httpmock target %q: %w", target, err)
 	}
-	return &PlanHTTPCallsResponse{Planned: true, ExpectedCalls: expectedTotal(plan.Calls)}, nil
+	if server == nil {
+		return nil, fmt.Errorf("httpmock target %q returned a nil server", target)
+	}
+	return server, nil
 }
 
-// NormalizeResponse returns the plan response unchanged.
-func (PlanHTTPCallsHandler[C]) NormalizeResponse(response any) (any, error) {
-	return response, nil
+// fixtureTarget names a server; an omitted or empty value selects the default.
+type fixtureTarget string
+
+// UnmarshalJSON accepts only a JSON string when the target is present.
+func (target *fixtureTarget) UnmarshalJSON(raw []byte) error {
+	if jsontext.Value(raw).Kind() != '"' {
+		return errors.New("target must be a string")
+	}
+	return itestkit.DecodeStrictJSON(raw, (*string)(target))
 }
 
-// DecodeRequest decodes an empty await request.
-func (AwaitHTTPCallsHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 {
-		return &emptyRequest{}, nil
+// checkRequest selects a server for an await or verify step.
+type checkRequest struct {
+	// Target names a server; an empty value selects the default.
+	Target fixtureTarget `json:"target,omitempty"`
+}
+
+// decodeCheckRequest preserves default dispatch when no check parameters are provided.
+func decodeCheckRequest(raw jsontext.Value) (checkRequest, error) {
+	var request checkRequest
+	if len(raw) != 0 {
+		if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
+			return checkRequest{}, err
+		}
 	}
-	var request emptyRequest
+	return request, nil
+}
+
+// checkServer resolves the server for a previously decoded await or verify request.
+func checkServer(harness, request any) (*Server, error) {
+	envelope, ok := request.(checkRequest)
+	if !ok {
+		return nil, fmt.Errorf("httpmock check received invalid request type: %T", request)
+	}
+	return resolveServer(harness, string(envelope.Target))
+}
+
+// planRequest attaches dispatch information without changing the server's plan type.
+type planRequest struct {
+	// Plan is the flat HTTP call expectation in the request envelope.
+	Plan `json:",inline"`
+	// Target names a server; an empty value selects the default.
+	Target fixtureTarget `json:"target,omitempty"`
+}
+
+// responseJSON projects fixture and actual responses to the core comparison tree.
+type responseJSON struct{}
+
+// DecodeExpectedResponse decodes the expected response without losing numeric lexemes.
+func (responseJSON) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
+	return itestkit.DecodeExpectedJSON(raw)
+}
+
+// NormalizeResponse projects the response into the lossless JSON tree.
+func (responseJSON) NormalizeResponse(response any) (any, error) {
+	return itestkit.NormalizeJSONValue(response)
+}
+
+// PlanHTTPCallsHandler stores the HTTP call plan in the selected server.
+type PlanHTTPCallsHandler[C any] struct{ responseJSON }
+
+// Assert that the planning handler implements the core contract.
+var _ itestkit.Handler[any] = PlanHTTPCallsHandler[any]{}
+
+// DecodeRequest decodes and validates a planned HTTP call set and its target.
+func (PlanHTTPCallsHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
+	var request planRequest
 	if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
 		return nil, err
 	}
-	return &request, nil
-}
-
-// DecodeExpectedResponse decodes the expected await response.
-func (AwaitHTTPCallsHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 {
-		return &CheckResult{}, nil
+	if request.Calls == nil {
+		return nil, errors.New("calls must be an array; use [] to plan zero calls")
 	}
-	var response CheckResult
-	if err := itestkit.DecodeStrictJSON(raw, &response); err != nil {
+	plan, err := normalizePlan(request.Plan)
+	if err != nil {
 		return nil, err
 	}
-	return &response, nil
+	request.Plan = plan
+	return request, nil
+}
+
+// Invoke stores the plan in the selected case server.
+func (PlanHTTPCallsHandler[C]) Invoke(ctx context.Context, client C, request any) (any, error) {
+	envelope, ok := request.(planRequest)
+	if !ok {
+		return nil, fmt.Errorf("PlanHTTPCalls received invalid request type: %T", request)
+	}
+	server, err := resolveServer(client, string(envelope.Target))
+	if err != nil {
+		return nil, err
+	}
+	if planErr := server.Plan(ctx, envelope.Plan); planErr != nil {
+		return nil, planErr
+	}
+	return &PlanHTTPCallsResponse{Planned: true, ExpectedCalls: expectedTotal(envelope.Calls)}, nil
+}
+
+// AwaitHTTPCallsHandler checks the current state of the selected server.
+type AwaitHTTPCallsHandler[C any] struct{ responseJSON }
+
+// Assert that the await handler implements the core contract.
+var _ itestkit.Handler[any] = AwaitHTTPCallsHandler[any]{}
+
+// DecodeRequest decodes an optional await target.
+func (AwaitHTTPCallsHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
+	return decodeCheckRequest(raw)
 }
 
 // Invoke checks the current HTTP call state.
 func (AwaitHTTPCallsHandler[C]) Invoke(ctx context.Context, client C, request any) (any, error) {
-	if _, ok := request.(*emptyRequest); !ok {
-		return nil, fmt.Errorf("AwaitHTTPCalls received invalid request type: %T", request)
-	}
-	return client.HTTPMock().Await(ctx)
-}
-
-// NormalizeResponse returns the await response unchanged.
-func (AwaitHTTPCallsHandler[C]) NormalizeResponse(response any) (any, error) {
-	return response, nil
-}
-
-// DecodeRequest decodes an empty verify request.
-func (VerifyHTTPCallsHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 {
-		return &emptyRequest{}, nil
-	}
-	var request emptyRequest
-	if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
+	server, err := checkServer(client, request)
+	if err != nil {
 		return nil, err
 	}
-	return &request, nil
+	return server.Await(ctx)
 }
 
-// DecodeExpectedResponse decodes the expected verify response.
-func (VerifyHTTPCallsHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 {
-		return &CheckResult{}, nil
-	}
-	var response CheckResult
-	if err := itestkit.DecodeStrictJSON(raw, &response); err != nil {
-		return nil, err
-	}
-	return &response, nil
+// VerifyHTTPCallsHandler checks the final state of the selected server.
+type VerifyHTTPCallsHandler[C any] struct{ responseJSON }
+
+// Assert that the verify handler implements the core contract.
+var _ itestkit.Handler[any] = VerifyHTTPCallsHandler[any]{}
+
+// DecodeRequest decodes an optional verify target.
+func (VerifyHTTPCallsHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
+	return decodeCheckRequest(raw)
 }
 
 // Invoke checks the final HTTP call state.
 func (VerifyHTTPCallsHandler[C]) Invoke(ctx context.Context, client C, request any) (any, error) {
-	if _, ok := request.(*emptyRequest); !ok {
-		return nil, fmt.Errorf("VerifyHTTPCalls received invalid request type: %T", request)
+	server, err := checkServer(client, request)
+	if err != nil {
+		return nil, err
 	}
-	return client.HTTPMock().Verify(ctx)
-}
-
-// NormalizeResponse returns the verify response unchanged.
-func (VerifyHTTPCallsHandler[C]) NormalizeResponse(response any) (any, error) {
-	return response, nil
+	return server.Verify(ctx)
 }

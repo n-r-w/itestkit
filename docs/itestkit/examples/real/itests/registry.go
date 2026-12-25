@@ -1,7 +1,7 @@
 package itests
 
 import (
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // newHandlerRegistry creates the full handler set for the real example.

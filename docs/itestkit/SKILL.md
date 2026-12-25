@@ -1,166 +1,114 @@
 ---
 name: itestkit
-description: "Applies when writing, changing, or reviewing github.com/n-r-w/itestkit integration tests, JSONC cases, harness code, or handlers."
+description: "Applies when writing, changing, or reviewing Go JSONC integration tests using github.com/n-r-w/itestkit/v2, including fixtures, harnesses, and handlers."
 metadata:
-  version: "1.6"
+  version: "2.0"
 ---
 
 <itestkit_usage>
 
 Paths in this skill are relative to this skill's directory.
 
-<guidelines>
-1. Unified case shape:
-  1) top-level `steps[]`: full execution pipeline (ordered)
-  2) top-level `assert`: expected outcome
-2. JSONC + strict JSON:
-  1) comments are stripped
-  2) unknown fields are rejected
-  3) trailing JSON is rejected
-3. Required fields:
-  1) case `name`: TrimSpace()'d, unique
-  2) `steps`: non-empty
-  3) each step: `id`, `kind`, `handler`, `request`
-  4) `assert.code`: parsed by `StatusCodec.Parse`
-4. Allowed step kinds (full list):
-  1) `prepare`
-  2) `action`
-  3) `publish`
-  4) `await`
-  5) `verify`
-  6) `cleanup`
-5. Await retry semantics:
-  1) `retry` is allowed only for `kind=await`
-  2) `retry` is required for `kind=await`
-  3) all retry fields must be positive: `timeout_ms`, `interval_ms`, `max_attempts`
-6. Assert semantics:
-  1) `code == Success()`:
-      - case execution must finish without unexpected error
-      - `assert.response` is required
-      - response comparison target:
-        - `assert.response_from_step` when set
-        - otherwise output of the last `action` step
-      - `assert.response_mode` values:
-        - absent or `exact`: compare full normalized expected and actual responses. Use `{ "$present": true }` as an object field value to assert that the field exists with any value. The marker is not valid at the root or as an array element. A present field with `null` passes.
-        - `partial`: compare only fields present in `assert.response`
-      - Semantic matcher objects are opt-in expected values in both modes:
-        * `{ "$same_instant": "2026-05-30T10:00:00Z" }`: actual and expected values must be RFC3339 strings that represent the same instant.
-        * `{ "$rfc3339": true }`: actual value must be an RFC3339 date-time string. Use it when only the format matters and the instant is dynamic.
-        * `{ "$matches": "^trace-\\d+$" }`: actual value must be a string that matches the regular expression.
-        * `{ "$not_empty": true }`: actual value must be a non-empty string, array, or object. `"   "` passes; `""`, `[]`, `{}`, `null`, numbers, and booleans fail.
-      - In `partial` mode:
-        * object fields are recursive subsets, arrays require exact length and order, and scalar values use strict equality unless a semantic matcher object is used.
-        * use `{ "$present": true }` with the same placement rules as in `exact`.
-        * use `{ "$absent": true }` as an object field value to assert that the field is absent from the normalized actual response. A present field, including `null`, fails.
-        * expected response stays as raw JSON after source preprocessing and is not decoded through `DecodeExpectedResponse`.
-      - Actual response is normalized through `NormalizeResponse`.
-  2) `code != Success()`:
-      - case must return an execution error
-      - `ErrorInspector.FromError` must extract `(code, message)`
-      - `assert.response` is ignored
-      - `message_contains` is optional substring check for error message
-7. Runner behavior details:
-  1) non-cleanup steps stop after first unrecoverable failure
-  2) cleanup steps still run in declared order after failure
-  3) step outputs are stored internally by `step.id`
-8. Discovery: `*.jsonc` files are found recursively under rootDir and sorted; `LoadCases` fails if none found.
-9. Runtime request templates:
-  1) Supported template forms in `steps[].request`:
-      - `{{steps.<step-id>.response}}`
-      - `{{steps.<step-id>.response.<path>}}`
-  2) Template resolution happens during case execution, using outputs of already completed steps.
-  3) If template references an unavailable step output or invalid path, case execution fails on that step.
-</guidelines>
+<fixture_rules>
+1. Target Go 1.27+ and `github.com/n-r-w/itestkit/v2`.
+2. Fixture loading discovers `*.jsonc` recursively in sorted path order, strips comments, and rejects unknown fields, trailing commas, and trailing data; wrapping a source with `testcalendar` preprocesses comments and trailing commas via `hujson`.
+3. Every case requires a unique nonblank `name` and nonempty `steps`; `description` and `labels` are optional metadata.
+4. Every step requires `id`, `kind`, `handler`, and `request`:
+   1) Step IDs are unique within a case and cannot contain `.`.
+   2) Supported step kinds are `prepare`, `action`, `publish`, `await`, `verify`, and `cleanup`.
+5. Step expectations use either `expect` or `expect_error`, never both, and neither is allowed on `cleanup`:
+   1) `expect` checks the step's normalized response using optional `expect_mode` (`exact` by default, or `partial`); `"expect": null` asserts JSON null, omitting `expect` skips response checking, and `expect_mode` without `expect` is invalid.
+   2) `expect_error` requires a non-success `code` accepted by the load-time status codec and supports optional `message_contains`; a matching error consumes the raw invocation error, produces no step output, and allows later steps to run.
+6. Error provenance separates service errors from framework and harness failures:
+   1) Only raw handler invocation errors can satisfy `expect_error` or a top-level non-success `assert.code` (which matches only an unconsumed invocation error and supports optional `message_contains`).
+   2) Fixture decode failures, invalid templates, invalid matchers, expectation mismatches, retry exhaustion, and cleanup failures are fatal regardless of expected status.
+   3) After any fatal step failure, remaining non-cleanup steps stop while `cleanup` steps still run in declared order.
+7. `await` steps require either a fixture `retry` object or a loader default set with `WithDefaultAwaitRetry`:
+   1) A fixture `retry` object replaces the loader default; supply positive `timeout_ms` and `interval_ms`, plus optional positive `max_attempts` (omitting it lets the timeout bound attempts).
+   2) `await` with `expect` retries invocation errors and response mismatches; `await` with `expect_error` retries success and mismatched invocation errors.
+   3) Invalid templates, request decoding failures, normalization errors, and invalid matcher definitions fail immediately without retrying.
+   4) Only expectation-free `await` steps may execute a final probe after the deadline when the parent context is still active and attempt budget remains.
+8. Top-level `assert` controls case-level status and final response checks:
+   1) Omit `assert` when at least one step defines an expectation; the case then expects successful completion.
+   2) Explicit `"assert": null` and `"assert": {}` are invalid; whenever `assert` is present, `code` is required.
+   3) A success `assert` without `response` requires at least one step expectation and forbids `response_mode`, `response_from_step`, and `message_contains`.
+   4) When `assert.response` is present, target a specific step via `response_from_step` or default to the last output-producing `action` (an `expect_error` step cannot be targeted); `"response": null` asserts JSON null.
+9. Response comparison uses canonical JSON projection and lexical number equality (`1 != 1.0`):
+   1) In `exact` mode, static expectations without matchers decode through the handler's `DecodeExpectedResponse` at load time; templated expectations resolve at runtime, and matchers materialize against actual JSON before handler decoding and normalization.
+   2) In `partial` mode, comparison runs directly against the canonical JSON projection without handler decoding, treating object keys as a recursive subset.
+   3) In both modes, arrays require equal length in order unless a matcher overrides array matching.
+10. Output snapshots and template interpolation share the normalized projection (`Invoke` -> `NormalizeResponse` -> `NormalizeJSONValue`):
+    1) Reference prior outputs in string values of `request`, `step.expect`, and `assert.response` using `{{steps.<id>.response}}` or `{{steps.<id>.response.<path>}}` (field names and zero-based array indices).
+    2) A standalone token (allowing surrounding whitespace) preserves its JSON type; inline or adjacent tokens accept only strings, numbers, and booleans.
+    3) Missing outputs, missing paths, and malformed tokens fail; unrelated braces stay literal; escape the prefix as `\{\{steps.` in decoded text (`\\{\\{steps.` in JSONC).
+    4) Substituted values are not re-scanned as templates or parsed as matcher syntax; fixture-authored matcher arguments may interpolate values (regex text is not auto-escaped).
+    5) Keep fields consumed by downstream templates intact when normalizing responses and place derived fields beside them; use `DecodeExpectedJSON` for `DecodeExpectedResponse` (the `JSONHandler` default) when an exact expectation compares a derived view that cannot round-trip through a protocol decoder.
+</fixture_rules>
 
-<requirements>
-1. Use `embed` and `itestkit.LoadCases` to embed JSONC case files in the test binary for reliable access across environments.
-2. By default, assert full API response bodies in JSONC `assert.response` rather than only status codes or summaries, and do not hardcode expected responses in Go test code. Use `assert.response_mode: "partial"` only when the project explicitly allows partial assertions and the selected fields prove the scenario behavior. In a full response, list every field; for any field whose exact value is not fixed by the scenario (for example, error-wrapper chains, generated SQL, generated IDs, or current timestamps), use a suitable matcher from `<guidelines>` (for example, `$matches` for scenario-defined parts such as entity, failed step, or cause; `$not_empty`; `$rfc3339`; `$same_instant`; or `$present`).
-3. Keep test data, API calls, and response assertions driven by JSONC fixtures rather than Go test code so coverage can expand without code changes:
-  1) Do not hardcode data seeding in Go code instead of a `prepare` step with a JSONC request.
-  2) Do not hardcode API calls in Go code instead of an `action` step with a JSONC request.
-  3) Do not hardcode response checks in Go code instead of `assert.response` in JSONC. A handler that compares its step's response against an expectation from its JSONC request (using `itestkit.MatchExpectedJSON` in `<minimal_example>`) is allowed for a step that `assert.response` does not check; if the same expectation appears in both the step request and `assert.response`, keep it only in `assert.response`.
-4. Suite layout and fixture comments (follow existing repository layout where established):
-  1) Group JSONC cases into subdirectories by feature under test (for example, API handler, queue, or workflow).
-  2) Split Go suite code by responsibility (for example, suite lifecycle, case harness factory, handlers, and custom assertions), and separate independent test suites into their own packages or directories.
-  3) Comment JSONC cases to state the scenario and each non-obvious step's purpose.
-5. If cases use calendar macros (`<test_date...>`, `<test_timestamp...>`, or `<test_rfc3339_timestamp...>`), wrap `CaseSource` with `testcalendar.New().WrapSource(...)` before `itestkit.LoadCases(...)`. If the SUT computes time-dependent fields from its own clock, pass `testcalendar.FixedNow()` to that clock too because `WrapSource(...)` preprocesses fixtures only. Read `<testcalendar>` in `assets/components.md` for macro syntax, formats, and timezone rules.
-6. If integration tests require Docker, add a build tag (for example, `//go:build integration`) to all Go files in those test directories, matching repository convention.
-7. Use `ITESTKIT_RESPONSE_DUMP` only to inspect the normalized response structure; calculate expected response values independently from requirements, formulas, and invariants.
-</requirements>
+<matchers>
+Matchers are fixture-authored single-key objects; all other `$`-prefixed objects are treated as literal JSON. Supported matchers (valid in both `exact` and `partial` modes unless noted):
 
-<fixtures>
-Minimal JSONC case:
+- `$present: true`: an object field exists, even when its value is `null`.
+- `$absent: true`: an object field is absent (`partial` mode only).
+- `$not_empty: true`: a string, array, or object is nonempty (whitespace counts as nonempty).
+- `$matches: "pattern"`: a string matches a Go regular expression.
+- `$rfc3339: true`: a string is a valid RFC3339 timestamp.
+- `$same_instant: "timestamp"`: an RFC3339 string represents the same instant.
+- `$contains: "text"`: a string contains the exact literal substring.
+- `$not_contains`: a string contains none of the specified literal substrings (accepts a string or a nonempty string array).
+- `$unordered: [...]`: an array has identical length and every expected item matches a distinct actual item in any order.
+- `$contains_items: [...]`: an array contains distinct items matching every expected item in any order (extra actual items allowed).
+- `$json`: a string contains one valid JSON value matching the argument recursively in the active mode.
+</matchers>
+
+<authoring_rules>
+1. Embed fixtures with `embed.FS` and load them with `LoadCases` (or `LoadCasesFromSources` for multiple roots) unless the consuming repository uses another fixture-source convention such as generated `fstest.MapFS` cases.
+2. Drive setup, operations, and assertions from JSONC, placing response expectations either on the producing step or in `assert.response`, not both.
+3. Prefer exact full-response assertions; use `partial` mode when the repository permits it and the selected fields verify the scenario, matching dynamic values with the strongest invariant in `<matchers>`.
+4. Match the consuming repository's suite layout, group fixtures by feature, organize Go harness code by responsibility, and comment the case scenario and non-obvious steps.
+5. Wrap the case source with `testcalendar.New().WrapSource(source)` for calendar macros and inject `testcalendar.FixedNow()` into any system clock under test.
+6. Isolate Docker-dependent integration suites using the consuming repository's convention (for example, an `integration` build tag).
+7. Use `ITESTKIT_RESPONSE_DUMP` only to inspect normalized response structure; derive expected values independently from requirements and invariants (see `assets/go-api.md` for dump selection rules).
+</authoring_rules>
+
+<minimal_fixture>
 ```jsonc
 {
   "name": "health check ok",
+  "labels": ["smoke"],
   "steps": [
-    { "id": "prepare-1", "kind": "prepare", "handler": "Noop", "request": {} },
-    { "id": "action-1", "kind": "action", "handler": "Check", "request": { "service": "" } }
-  ],
-  "assert": {
-    "code": "OK",
-    "response_from_step": "action-1",
-    "response": { "status": "SERVING" }
-  }
+    {
+      "id": "health",
+      "kind": "action",
+      "handler": "CheckHealth",
+      "request": {},
+      "expect": { "status": "ready" }
+    }
+  ]
 }
 ```
-</fixtures>
+</minimal_fixture>
 
-<minimal_example>
-1. If your suite does not need shared heavy setup, use a no-op suite context (for example, `struct{}`) and create per-case harnesses in `NewCaseHarness`.
-2. For SQL DBs or MongoDB in tests, prefer `github.com/n-r-w/testdock/v2`.
-3. For other external integrations (for example, brokers, queues, caches, or third-party services), prefer `https://github.com/testcontainers/testcontainers-go` and its modules.
-4. If your handler registry is a simple static map without custom resolve logic, prefer `itestkit.NewMapRegistry(...)` to avoid boilerplate.
-5. For strict decode of non-proto `request` and `assert.response`, prefer `itestkit.DecodeStrictJSON(...)` instead of duplicating local helpers.
-6. For marker-aware JSON expectations inside custom handlers, decode raw expectation JSON with `itestkit.DecodeExpectedJSON(...)` and compare it with JSON-safe actual data through `itestkit.MatchExpectedJSON(expected, actual, itestkit.MatchModeExact)` or `itestkit.MatchModePartial`.
-7. Optional execution options:
-  1) `itestkit.WithContinueOnFailure()`
-  2) `itestkit.WithParallelCases()`
-  3) `itestkit.WithParallelismLimit(n)`
-  4) `itestkit.WithParallelismLimiter(limiter)`: pass the same `itestkit.NewParallelismLimiter(n)` to concurrent `RunCases` calls to cap their combined case concurrency. The shared cap takes precedence over `WithParallelismLimit`. Fail-fast cancellation affects only the failing `RunCases` call.
-  5) env `ITESTKIT_RESPONSE_DUMP="case name"` runs one case by `Case.Name`, disables parallel execution, and always prints the normalized actual response JSON between dump markers without comparing it with `assert.response`. Command to extract dumped response:
-    ```bash
-    (ITESTKIT_RESPONSE_DUMP="case name from jsonc" go test ... || true) 2>&1 \
-      | awk '/^[[:space:]]*ITESTKIT_RESPONSE_DUMP_BEGIN[[:space:]]*$/{dump=1; found=1; next} /^[[:space:]]*ITESTKIT_RESPONSE_DUMP_END[[:space:]]*$/{dump=0; next} dump {sub(/^        /, ""); print} END {if (!found) exit 2}' \
-      | jq . \
-      > /tmp/actual-response.json
-    ```
+<references>
+Load supporting references and examples on demand when wiring Go code or specific presets:
 
-Minimal load and run with suite lifecycle:
-```go
-// 1) Provide integrations:
-//   - itestkit.CaseSource (fs.ReadDirFS + fs.ReadFileFS)
-//   - itestkit.HandlerRegistry[C]
-//   - itestkit.SuiteLifecycle[SC]
-//   - itestkit.SuiteCaseHarnessFactory[SC, C]
-//   - itestkit.StatusCodec[S] + itestkit.ErrorInspector[S]
-// 2) Optional if fixtures use calendar macros:
-//   source = testcalendar.New().WrapSource(source)
-// 3) Load + run cases:
-cases, err := itestkit.LoadCases(source, "cases", registry, statusCodec)
-require.NoError(t, err)
-itestkit.RunCases(t, cases, lifecycle, caseFactory, errorInspector, statusCodec)
-```
-</minimal_example>
-
-<component_guides>
-Read `assets/components.md` on demand when configuring external API testing (`<ext_api>`), inbound HTTP handlers (`<httpserver>`), outbound HTTP mocks (`<httpmock>`), Kafka (`<kafka>`), gRPC (`<grpc>`), or relative date macros (`<testcalendar>`).
-</component_guides>
-
-<examples>
-Before planning to use `itestkit`, read the examples closest to your case; each shows working harness, registry, and case files:
-1. [Simple gRPC client](examples/grpc)
-2. [Custom itestkit implementation](examples/custom)
-3. [In-memory queue consumer and DB simulation](examples/queue/inbound)
-4. [Kafka outbound producer preset](examples/queue/outbound)
-5. [Outbound HTTP mock](examples/httpmock)
-6. [Synchronous external API call](examples/extapisync)
-7. [Calendar macros + now-provider in SUT](examples/bookingcalendar)
-8. [Asynchronous external API call](examples/extapiasync)
-9. [Synchronous external gRPC API call](examples/extapigrpcsync)
-10. [Complex project with gRPC API, external API call, database, and itests](examples/real)
-11. [Adapter-style external gRPC call (target + dial options)](examples/extapigrpcadapter)
-12. [Inbound HTTP handler](examples/httpserver)
-</examples>
+- Go loader, runner (including `go test -parallel` and shared case limits), handler, JSON helper, and `ITESTKIT_RESPONSE_DUMP` reference: `assets/go-api.md`.
+- Preset contracts for external APIs, `httpkit` (HTTP/SSE/wait), `httpmock`, `sqlcheck`, `queue/itest`, `queue/kafka/v2`, `grpc/v2`, and `testcalendar`: `assets/components.md`.
+- Working examples by scenario:
+  1) Simple gRPC client: `examples/grpc`.
+  2) Custom handlers, matchers, templates, and a CI case limit: `examples/custom`.
+  3) Inbound HTTP and live wire capture: `examples/httpkit`.
+  4) Outbound HTTP mocks (single and multi-target): `examples/httpmock`.
+  5) SQL execution and query assertions: `examples/sqlcheck`.
+  6) Broker-neutral inbound queue (in-memory): `examples/queue/inbound`.
+  7) Kafka inbound topic provisioning and publishing (Docker): `examples/queue/inbound/kafka`.
+  8) Kafka outbound producer verification (Docker): `examples/queue/outbound`.
+  9) Calendar macros and fixed application clock: `examples/bookingcalendar`.
+  10) Synchronous external API call: `examples/extapisync`.
+  11) Asynchronous external API call: `examples/extapiasync`.
+  12) Synchronous external gRPC API call: `examples/extapigrpcsync`.
+  13) Adapter-style external gRPC call (target and dial options): `examples/extapigrpcadapter`.
+  14) Multi-layer service with gRPC, external APIs, and persistence: `examples/real`.
+</references>
 
 </itestkit_usage>

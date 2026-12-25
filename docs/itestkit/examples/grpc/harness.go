@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
-	itestkitbufconn "github.com/n-r-w/itestkit/grpc/bufconn"
+	itestkitbufconn "github.com/n-r-w/itestkit/grpc/v2/bufconn"
+	"github.com/n-r-w/itestkit/v2"
 	grpcpkg "google.golang.org/grpc"
 	"google.golang.org/grpc/health/grpc_health_v1"
 )
@@ -30,13 +30,11 @@ func (server *healthServer) Check(
 type grpcHarnessFactory struct{}
 
 var (
-	_ itestkit.HarnessFactory[grpc_health_v1.HealthClient]                    = (*grpcHarnessFactory)(nil)
-	_ itestkit.SuiteLifecycle[struct{}]                                       = (*grpcHarnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, grpc_health_v1.HealthClient] = (*grpcHarnessFactory)(nil)
 )
 
-// New starts a minimal gRPC server and returns a case client.
-func (grpcHarnessFactory) New(t *testing.T) grpc_health_v1.HealthClient {
+// NewCaseHarness creates isolated state for one scenario.
+func (grpcHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) grpc_health_v1.HealthClient {
 	server := &healthServer{
 		UnimplementedHealthServer: grpc_health_v1.UnimplementedHealthServer{},
 		status:                    grpc_health_v1.HealthCheckResponse_SERVING,
@@ -52,19 +50,4 @@ func (grpcHarnessFactory) New(t *testing.T) grpc_health_v1.HealthClient {
 	)
 
 	return client
-}
-
-// SetupSuite prepares suite context for the gRPC example.
-func (grpcHarnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources (in this example resources are released per case harness).
-func (grpcHarnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
-
-// NewCaseHarness creates a harness for a specific case based on suite context.
-func (factory grpcHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) grpc_health_v1.HealthClient {
-	return factory.New(t)
 }

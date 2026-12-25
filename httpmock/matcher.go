@@ -1,23 +1,35 @@
 package httpmock
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
 	"sort"
 
-	"github.com/n-r-w/itestkit/internal/jsonsubset"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/internal/jsonsubset"
 )
 
 // evaluate checks observed requests against the planned call set.
 func evaluate(plan Plan, observed []ObservedRequest, final bool) (CheckResult, error) {
+	var result CheckResult
+	var err error
 	if plan.Ordering == OrderingStrict {
-		return evaluateStrict(plan, observed, final)
+		result, err = evaluateStrict(plan, observed, final)
+	} else {
+		result, err = evaluateAny(plan, observed, final)
 	}
-	return evaluateAny(plan, observed, final)
+
+	// Await can ignore extra requests, but capture failures must always be reported.
+	for _, request := range observed {
+		if request.BodyError != "" {
+			result.LastMismatchReason = fmt.Sprintf("%s: %s", describeObservedRequest(request), request.BodyError)
+			return result, fmt.Errorf("request body capture failed: %s", result.LastMismatchReason)
+		}
+	}
+	return result, err
 }
 
 // evaluateStrict checks observed requests against the expanded plan order.
@@ -208,6 +220,9 @@ func anyResponseForRequest(plan Plan, observed []ObservedRequest, current Observ
 
 // matchesCall checks whether the observed request satisfies one planned call.
 func matchesCall(call CallExpectation, request ObservedRequest) (matched bool, mismatchReason string) {
+	if request.BodyError != "" {
+		return false, request.BodyError
+	}
 	if request.Method != call.Method {
 		return false, fmt.Sprintf("method mismatch: expected %s, got %s", call.Method, request.Method)
 	}
@@ -315,12 +330,12 @@ func matchFormBody(
 }
 
 // matchExactJSONBody checks strict decoded JSON equality.
-func matchExactJSONBody(expected json.RawMessage, actualRaw string) (matched bool, mismatchReason string) {
-	actual, err := decodeStrictJSONAny([]byte(actualRaw))
+func matchExactJSONBody(expected jsontext.Value, actualRaw string) (matched bool, mismatchReason string) {
+	actual, err := itestkit.DecodeExpectedJSON(jsontext.Value(actualRaw))
 	if err != nil {
 		return false, fmt.Sprintf("body mismatch: decode actual json: %v", err)
 	}
-	expectedValue, err := decodeStrictJSONAny(expected)
+	expectedValue, err := itestkit.DecodeExpectedJSON(expected)
 	if err != nil {
 		return false, fmt.Sprintf("body mismatch: decode expected json: %v", err)
 	}
@@ -331,12 +346,12 @@ func matchExactJSONBody(expected json.RawMessage, actualRaw string) (matched boo
 }
 
 // matchSubsetJSONBody checks strict decoded JSON subset matching.
-func matchSubsetJSONBody(expected json.RawMessage, actualRaw string) (matched bool, mismatchReason string) {
-	actual, err := decodeStrictJSONAny([]byte(actualRaw))
+func matchSubsetJSONBody(expected jsontext.Value, actualRaw string) (matched bool, mismatchReason string) {
+	actual, err := itestkit.DecodeExpectedJSON(jsontext.Value(actualRaw))
 	if err != nil {
 		return false, fmt.Sprintf("body_subset mismatch: decode actual json: %v", err)
 	}
-	expectedValue, err := decodeStrictJSONAny(expected)
+	expectedValue, err := itestkit.DecodeExpectedJSON(expected)
 	if err != nil {
 		return false, fmt.Sprintf("body_subset mismatch: decode expected json: %v", err)
 	}
@@ -346,22 +361,6 @@ func matchSubsetJSONBody(expected json.RawMessage, actualRaw string) (matched bo
 	}
 
 	return true, ""
-}
-
-// decodeStrictJSONAny decodes one JSON value and preserves JSON numbers.
-func decodeStrictJSONAny(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, fmt.Errorf("decode json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); err == nil {
-		return nil, errors.New("decode json: trailing data")
-	}
-
-	return value, nil
 }
 
 // expandCalls expands expected_count into an ordered call sequence.

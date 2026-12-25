@@ -2,16 +2,16 @@ package httpmockexample
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 type createOrderHandler struct{}
 
 // DecodeRequest decodes a create-order request from JSONC.
-func (createOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (createOrderHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	var request createOrderRequest
 	if err := itestkit.DecodeStrictJSON(raw, &request); err != nil {
 		return nil, err
@@ -20,7 +20,7 @@ func (createOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes an expected create-order response from JSONC.
-func (createOrderHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (createOrderHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	var response createOrderResponse
 	if err := itestkit.DecodeStrictJSON(raw, &response); err != nil {
 		return nil, err

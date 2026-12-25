@@ -6,17 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 )
 
+// Server defaults and error response bodies.
 const (
 	defaultMaxRequestBodyBytes = int64(1024 * 1024)
 	unexpectedRequestBody      = "unexpected httpmock request"
 	requestBodyTooLargeBody    = "httpmock request body is too large"
 )
+
+// errRequestBodyTooLarge indicates that a request exceeds the capture limit.
+var errRequestBodyTooLarge = errors.New("request body exceeds limit")
 
 // Option changes server construction settings.
 type Option func(*config)
@@ -44,6 +49,8 @@ type Server struct {
 	httpServer *httptest.Server
 	// plan holds expected calls for the current case.
 	plan Plan
+	// planned distinguishes an installed zero-call plan from a fresh server.
+	planned bool
 	// observed holds requests recorded since the most recent Plan.
 	observed []ObservedRequest
 	// maxRequestBodyBytes bounds the body recorded for each request.
@@ -68,6 +75,7 @@ func NewHandler(opts ...Option) *Server {
 		mu:                  sync.Mutex{},
 		httpServer:          nil,
 		plan:                Plan{Calls: nil, Ordering: ""},
+		planned:             false,
 		observed:            nil,
 		maxRequestBodyBytes: cfg.maxRequestBodyBytes,
 		passThrough:         nil,
@@ -145,6 +153,7 @@ func (server *Server) Plan(ctx context.Context, plan Plan) error {
 	defer server.mu.Unlock()
 
 	server.plan = normalized
+	server.planned = true
 	server.observed = server.observed[:0]
 
 	return nil
@@ -152,12 +161,7 @@ func (server *Server) Plan(ctx context.Context, plan Plan) error {
 
 // Await checks whether planned HTTP calls have happened yet.
 func (server *Server) Await(_ context.Context) (CheckResult, error) {
-	server.mu.Lock()
-	plan := clonePlan(server.plan)
-	observed := cloneObservedRequests(server.observed)
-	server.mu.Unlock()
-
-	return evaluate(plan, observed, false)
+	return server.checkPlan(false)
 }
 
 // Verify checks final HTTP call expectations.
@@ -166,24 +170,51 @@ func (server *Server) Verify(ctx context.Context) (CheckResult, error) {
 		return CheckResult{}, fmt.Errorf("verify http calls: %w", err)
 	}
 
+	return server.checkPlan(true)
+}
+
+// checkPlan evaluates a snapshot but rejects servers without an explicit plan.
+func (server *Server) checkPlan(final bool) (CheckResult, error) {
 	server.mu.Lock()
+	if !server.planned {
+		server.mu.Unlock()
+		return CheckResult{}, errors.New("httpmock server is unplanned; call Plan first")
+	}
 	plan := clonePlan(server.plan)
 	observed := cloneObservedRequests(server.observed)
 	server.mu.Unlock()
 
-	return evaluate(plan, observed, true)
+	return evaluate(plan, observed, final)
 }
 
 // ServeHTTP records HTTP requests and returns planned responses.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	observed, err := server.readObservedRequest(writer, request)
-	if err != nil {
-		http.Error(writer, requestBodyTooLargeBody, http.StatusRequestEntityTooLarge)
-		return
-	}
+	originalBody := request.Body
+	closeOriginalBody := originalBody != nil
+	defer func() {
+		if closeOriginalBody {
+			_ = originalBody.Close()
+		}
+	}()
+
+	observed, err := server.readObservedRequest(request)
 
 	server.mu.Lock()
 	server.observed = append(server.observed, observed)
+	if err != nil {
+		server.mu.Unlock()
+		if server.httpServer != nil {
+			// Avoid synchronous body draining on a live HTTP/1 keep-alive connection.
+			closeOriginalBody = false
+		}
+		writer.Header().Set("Connection", "close")
+		if errors.Is(err, errRequestBodyTooLarge) {
+			http.Error(writer, requestBodyTooLargeBody, http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(writer, "httpmock could not read request body", http.StatusBadRequest)
+		}
+		return
+	}
 	plan := clonePlan(server.plan)
 	observedSnapshot := cloneObservedRequests(server.observed)
 	server.mu.Unlock()
@@ -204,38 +235,41 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	writePlannedResponse(writer, response)
 }
 
-func (server *Server) readObservedRequest(
-	_ http.ResponseWriter,
-	request *http.Request,
-) (ObservedRequest, error) {
+// readObservedRequest captures request metadata even when the body cannot be read.
+func (server *Server) readObservedRequest(request *http.Request) (ObservedRequest, error) {
 	body, err := readBoundedBody(request.Body, server.maxRequestBodyBytes)
-	if err != nil {
-		return ObservedRequest{}, err
+	observed := ObservedRequest{
+		Method:    request.Method,
+		Path:      request.URL.Path,
+		Query:     cloneValues(request.URL.Query()),
+		Headers:   cloneHeader(request.Header),
+		Body:      string(body),
+		BodyError: "",
 	}
-
-	return ObservedRequest{
-		Method:  request.Method,
-		Path:    request.URL.Path,
-		Query:   cloneValues(request.URL.Query()),
-		Headers: cloneHeader(request.Header),
-		Body:    string(body),
-	}, nil
+	if err != nil {
+		observed.BodyError = err.Error()
+	}
+	return observed, err
 }
 
-func readBoundedBody(reader io.ReadCloser, limit int64) ([]byte, error) {
+// readBoundedBody reads up to limit bytes and rejects bodies larger than the capture limit.
+// The caller owns closing reader after recording the observation.
+func readBoundedBody(reader io.Reader, limit int64) ([]byte, error) {
 	if reader == nil {
 		return nil, nil
 	}
-	defer func() {
-		_ = reader.Close()
-	}()
 
-	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	source := reader
+	if limit < math.MaxInt64 {
+		source = io.LimitReader(reader, limit+1)
+	}
+	body, err := io.ReadAll(source)
+	// Report a proven size violation before any trailing read or framing error.
+	if int64(len(body)) > limit {
+		return nil, errRequestBodyTooLarge
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read request body: %w", err)
-	}
-	if int64(len(body)) > limit {
-		return nil, errors.New("request body exceeds limit")
 	}
 
 	return body, nil

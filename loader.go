@@ -2,479 +2,526 @@ package itestkit
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
+	"math"
 	"path"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// LoadCases loads and validates cases from the source.
-func LoadCases[C any, S comparable](
-	source CaseSource,
-	rootDir string,
-	registry HandlerRegistry[C],
-	statusCodec StatusCodec[S],
-) ([]Case[C, S], error) {
-	casePaths, err := listCasePaths(source, rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("list test cases: %w", err)
-	}
-	if len(casePaths) == 0 {
-		return nil, fmt.Errorf("no .jsonc cases found in %s", rootDir)
-	}
-
-	loadedCases := make([]Case[C, S], 0, len(casePaths))
-	seenNames := make(map[string]string, len(casePaths))
-	for _, casePath := range casePaths {
-		loadedCase, loadErr := loadCase(source, casePath, registry, statusCodec)
-		if loadErr != nil {
-			return nil, fmt.Errorf("load %s: %w", casePath, loadErr)
-		}
-
-		if validateErr := validateUniqueCaseName(seenNames, loadedCase.Name, casePath); validateErr != nil {
-			return nil, validateErr
-		}
-
-		seenNames[loadedCase.Name] = casePath
-		loadedCases = append(loadedCases, loadedCase)
-	}
-
-	return loadedCases, nil
+// SourceRoot identifies a filesystem and directory containing fixtures.
+type SourceRoot struct {
+	// Name labels the source in duplicate-name diagnostics.
+	Name   string
+	Source CaseSource
+	// RootDir is the directory to discover recursively.
+	RootDir string
 }
 
-// validateUniqueCaseName checks the uniqueness of the case name among previously loaded ones.
-func validateUniqueCaseName(seenNames map[string]string, caseName, casePath string) error {
-	if previousPath, duplicated := seenNames[caseName]; duplicated {
-		return fmt.Errorf("duplicate case name %q: %s and %s", caseName, previousPath, casePath)
-	}
+// LoadCasesOption configures fixture loading.
+type LoadCasesOption func(*loadCasesConfig)
 
+// loadCasesConfig holds the policies applied when loading fixture data.
+type loadCasesConfig struct {
+	codec StatusCodec
+	// retry supplies the fallback policy for await steps.
+	retry *AwaitRetry
+}
+
+// WithStatusCodec supplies the fixture's status vocabulary. A nil codec is ignored.
+func WithStatusCodec(codec StatusCodec) LoadCasesOption {
+	return func(cfg *loadCasesConfig) {
+		if codec != nil {
+			cfg.codec = codec
+		}
+	}
+}
+
+// WithDefaultAwaitRetry supplies a fallback for await steps without a retry block.
+func WithDefaultAwaitRetry(retry AwaitRetry) LoadCasesOption {
+	return func(cfg *loadCasesConfig) { cfg.retry = &retry }
+}
+
+// LoadCases loads and validates JSONC fixtures, stripping comments but not
+// trailing commas. A testcalendar-wrapped source can standardize trailing commas
+// with hujson before the cases reach this function.
+func LoadCases[C any](source CaseSource, rootDir string, registry HandlerRegistry[C], opts ...LoadCasesOption,
+) ([]Case[C], error) {
+	return LoadCasesFromSources(registry, []SourceRoot{{Name: "", Source: source, RootDir: rootDir}}, opts...)
+}
+
+// LoadCasesFromSources loads the union of ordered sources, with paths sorted
+// within each source. Empty sources are allowed but the union must contain a case.
+func LoadCasesFromSources[C any](registry HandlerRegistry[C], sources []SourceRoot, opts ...LoadCasesOption,
+) ([]Case[C], error) {
+	cfg := loadCasesConfig{codec: AlwaysOKStatus(), retry: nil}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.retry != nil {
+		if err := validateAwaitRetry(*cfg.retry); err != nil {
+			return nil, fmt.Errorf("default await retry: %w", err)
+		}
+	}
+	success := cfg.codec.Success()
+	var cases []Case[C]
+	seen := make(map[string]string)
+	for index, root := range sources {
+		location := root.Name
+		if location == "" {
+			location = strconv.Itoa(index)
+		}
+		loaded, err := loadSource(root, location, registry, cfg, success, seen)
+		if err != nil {
+			return nil, err
+		}
+		cases = append(cases, loaded...)
+	}
+	if len(cases) == 0 {
+		return nil, errors.New("no JSONC test cases found")
+	}
+	return cases, nil
+}
+
+// loadSource validates a source and records its cases in the shared name index.
+func loadSource[C any](root SourceRoot, name string, registry HandlerRegistry[C], cfg loadCasesConfig, success string,
+	seen map[string]string,
+) ([]Case[C], error) {
+	paths, err := listCasePaths(root.Source, root.RootDir)
+	if err != nil {
+		return nil, fmt.Errorf("source %q: list test cases: %w", name, err)
+	}
+	cases := make([]Case[C], 0, len(paths))
+	for _, casePath := range paths {
+		location := fmt.Sprintf("source %q path %q", name, casePath)
+		loaded, loadErr := loadCase(root.Source, casePath, registry, cfg, success)
+		if loadErr != nil {
+			return nil, fmt.Errorf("%s: %w", location, loadErr)
+		}
+		if previous, ok := seen[loaded.Name]; ok {
+			return nil, fmt.Errorf("duplicate case name %q: %s and %s", loaded.Name, previous, location)
+		}
+		seen[loaded.Name] = location
+		cases = append(cases, loaded)
+	}
+	return cases, nil
+}
+
+// listCasePaths discovers JSONC fixtures recursively in path order.
+func listCasePaths(source CaseSource, root string) ([]string, error) {
+	entries, err := source.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, entry := range entries {
+		file := path.Join(root, entry.Name())
+		if entry.IsDir() {
+			sub, listErr := listCasePaths(source, file)
+			if listErr != nil {
+				return nil, listErr
+			}
+			paths = append(paths, sub...)
+		} else if path.Ext(file) == ".jsonc" {
+			paths = append(paths, file)
+		}
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
+// loadCase strips JSONC comments, strictly decodes the fixture and prepares its steps.
+func loadCase[C any](
+	source CaseSource, casePath string, registry HandlerRegistry[C], cfg loadCasesConfig, success string,
+) (Case[C], error) {
+	raw, err := source.ReadFile(casePath)
+	if err != nil {
+		return Case[C]{}, fmt.Errorf("read file: %w", err)
+	}
+	stripped, err := stripJSONCComments(raw)
+	if err != nil {
+		return Case[C]{}, fmt.Errorf("strip comments: %w", err)
+	}
+	var fixture caseFile
+	if decodeErr := DecodeStrictJSON(stripped, &fixture); decodeErr != nil {
+		return Case[C]{}, fmt.Errorf("decode case file: %w", decodeErr)
+	}
+	return mapCaseFile(casePath, fixture, registry, cfg, success)
+}
+
+// mapCaseFile prepares steps before resolving the case-level response target.
+func mapCaseFile[C any](
+	casePath string, fixture caseFile, registry HandlerRegistry[C], cfg loadCasesConfig, success string,
+) (Case[C], error) {
+	name := strings.TrimSpace(fixture.Name)
+	if name == "" {
+		return Case[C]{}, errors.New("field name is required")
+	}
+	if len(fixture.Steps) == 0 {
+		return Case[C]{}, errors.New("field steps is required")
+	}
+	steps := make([]Step[C], 0, len(fixture.Steps))
+	indexes := make(map[string]int, len(fixture.Steps))
+	hasStepExpectation := false
+	for i := range fixture.Steps {
+		step, err := mapStep(&fixture.Steps[i], registry, cfg, success)
+		if err != nil {
+			return Case[C]{}, fmt.Errorf("steps[%d]: %w", i, err)
+		}
+		if _, duplicate := indexes[step.ID]; duplicate {
+			return Case[C]{}, fmt.Errorf("steps[%d].id: duplicate step id %q", i, step.ID)
+		}
+		indexes[step.ID] = i
+		steps = append(steps, step)
+		hasStepExpectation = hasStepExpectation || step.expect != nil || step.expectError != nil
+	}
+	assertion, err := mapAssertSection(fixture.Assert, steps, indexes, hasStepExpectation, cfg.codec, success)
+	if err != nil {
+		return Case[C]{}, fmt.Errorf("assert: %w", err)
+	}
+	return Case[C]{Name: name, SourcePath: casePath, Description: fixture.Description, Labels: fixture.Labels,
+		SuccessCode: success, Steps: steps, Assert: assertion}, nil
+}
+
+// mapStep prepares a handler and validates the policies for its role.
+func mapStep[C any](raw *stepFile, registry HandlerRegistry[C], cfg loadCasesConfig, success string) (Step[C], error) {
+	id := strings.TrimSpace(raw.ID)
+	if id == "" || strings.Contains(id, ".") {
+		return Step[C]{}, fmt.Errorf("step id must be nonempty and cannot contain '.': %q", id)
+	}
+	kind, err := parseStepKind(raw.Kind)
+	if err != nil {
+		return Step[C]{}, err
+	}
+	name := strings.TrimSpace(raw.Handler)
+	if name == "" {
+		return Step[C]{}, errors.New("field handler is required")
+	}
+	handler, err := registry.Resolve(name)
+	if err != nil {
+		return Step[C]{}, fmt.Errorf("unsupported handler %q; supported handlers: %s: %w",
+			name, strings.Join(slices.Sorted(slices.Values(registry.Supported())), ", "), err)
+	}
+	if validationErr := validateHandlerStepKind(handler, kind); validationErr != nil {
+		return Step[C]{}, fmt.Errorf("handler %q cannot run as %q: %w", name, kind, validationErr)
+	}
+	request, err := loadRequest(raw.Request, handler)
+	if err != nil {
+		return Step[C]{}, fmt.Errorf("request: %w", err)
+	}
+	retry, err := mapAwaitRetry(kind, raw.Retry, cfg.retry)
+	if err != nil {
+		return Step[C]{}, fmt.Errorf("retry: %w", err)
+	}
+	expect, mode, wantError, err := mapStepExpectations(raw, kind, handler, cfg.codec, success)
+	if err != nil {
+		return Step[C]{}, err
+	}
+	return Step[C]{ID: id, Kind: kind, HandlerName: name, Handler: handler, Request: request, Retry: retry,
+		expect: expect, expectMode: mode, expectError: wantError}, nil
+}
+
+// parseStepKind validates a role before loading its policies.
+func parseStepKind(raw StepKind) (StepKind, error) {
+	kind := StepKind(strings.TrimSpace(string(raw)))
+	switch kind {
+	case StepKindPrepare, StepKindAction, StepKindPublish, StepKindAwait, StepKindVerify, StepKindCleanup:
+		return kind, nil
+	default:
+		return "", fmt.Errorf("unsupported step kind %q; allowed kinds: prepare, action, publish, await, verify, cleanup",
+			raw)
+	}
+}
+
+// loadRequest compiles dynamic requests and immediately decodes static ones.
+func loadRequest[C any](raw jsontext.Value, handler Handler[C]) (any, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("field request is required")
+	}
+	tree, err := DecodeExpectedJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	var compiler templateCompiler
+	value, err := compiler.compile(tree)
+	if err != nil {
+		return nil, err
+	}
+	if compiler.dynamic {
+		return stepDynamicRequest{tree: value}, nil
+	}
+	if compiler.escaped {
+		raw, err = json.Marshal(value, json.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return handler.DecodeRequest(raw)
+}
+
+// mapAwaitRetry loads a complete explicit policy or uses the validated default.
+func mapAwaitRetry(kind StepKind, raw jsontext.Value, fallback *AwaitRetry) (*AwaitRetry, error) {
+	if kind != StepKindAwait {
+		if len(raw) != 0 {
+			return nil, errors.New("retry is allowed only for kind=await")
+		}
+		return nil, nil //nolint:nilnil // Non-await steps do not have a retry policy.
+	}
+	if len(raw) == 0 {
+		if fallback == nil {
+			return nil, errors.New("retry is required for kind=await")
+		}
+		copyOfPolicy := *fallback
+		return &copyOfPolicy, nil
+	}
+	if raw.Kind() != '{' {
+		return nil, errors.New("retry must be an object")
+	}
+	var file awaitRetryFile
+	if err := DecodeStrictJSON(raw, &file); err != nil {
+		return nil, err
+	}
+	retry := AwaitRetry{TimeoutMS: file.TimeoutMS, IntervalMS: file.IntervalMS, MaxAttempts: 0}
+	if len(file.MaxAttempts) != 0 {
+		if err := DecodeStrictJSON(file.MaxAttempts, &retry.MaxAttempts); err != nil {
+			return nil, fmt.Errorf("max_attempts: %w", err)
+		}
+		if retry.MaxAttempts <= 0 {
+			return nil, errors.New("max_attempts must be > 0 when supplied")
+		}
+	}
+	if err := validateAwaitRetry(retry); err != nil {
+		return nil, err
+	}
+	return &retry, nil
+}
+
+// validateAwaitRetry checks that millisecond counts fit time.Duration.
+func validateAwaitRetry(retry AwaitRetry) error {
+	const maxMS = math.MaxInt64 / int64(time.Millisecond)
+	if retry.TimeoutMS <= 0 || int64(retry.TimeoutMS) > maxMS {
+		return errors.New("timeout_ms must be > 0 and fit time.Duration")
+	}
+	if retry.IntervalMS <= 0 || int64(retry.IntervalMS) > maxMS {
+		return errors.New("interval_ms must be > 0 and fit time.Duration")
+	}
+	if retry.MaxAttempts < 0 {
+		return errors.New("max_attempts cannot be negative")
+	}
 	return nil
 }
 
-// listCasePaths returns the sorted paths of .jsonc files recursively.
-func listCasePaths(source CaseSource, rootDir string) ([]string, error) {
-	entries, err := source.ReadDir(rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("read dir %s: %w", rootDir, err)
+// mapStepExpectations enforces mutually exclusive expectations and cleanup restrictions.
+func mapStepExpectations[C any](file *stepFile, kind StepKind, handler Handler[C], codec StatusCodec, success string,
+) (*responseExpectation, MatchMode, *errorExpectation, error) {
+	if kind == StepKindCleanup && (len(file.Expect)+len(file.ExpectMode)+len(file.ExpectError) > 0) {
+		return nil, "", nil, errors.New("expectations are not allowed on cleanup steps")
 	}
-
-	casePaths := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		entryPath := path.Join(rootDir, entry.Name())
-		if entry.IsDir() {
-			nestedPaths, nestedErr := listCasePaths(source, entryPath)
-			if nestedErr != nil {
-				return nil, nestedErr
-			}
-			casePaths = append(casePaths, nestedPaths...)
-			continue
+	if len(file.ExpectError) != 0 {
+		if len(file.Expect)+len(file.ExpectMode) > 0 {
+			return nil, "", nil, errors.New("expect_error cannot be combined with expect or expect_mode")
 		}
-
-		if path.Ext(entry.Name()) == ".jsonc" {
-			casePaths = append(casePaths, entryPath)
-		}
-	}
-
-	sort.Strings(casePaths)
-
-	return casePaths, nil
-}
-
-// loadCase loads a single JSONC case and converts it into a typed structure.
-func loadCase[C any, S comparable](
-	source CaseSource,
-	casePath string,
-	registry HandlerRegistry[C],
-	statusCodec StatusCodec[S],
-) (Case[C, S], error) {
-	rawCase, err := source.ReadFile(casePath)
-	if err != nil {
-		return Case[C, S]{}, fmt.Errorf("read file: %w", err)
-	}
-
-	jsonCase, err := stripJSONCComments(rawCase)
-	if err != nil {
-		return Case[C, S]{}, fmt.Errorf("strip comments: %w", err)
-	}
-
-	fileCase, err := decodeCaseFile(jsonCase)
-	if err != nil {
-		return Case[C, S]{}, fmt.Errorf("decode case file: %w", err)
-	}
-
-	return mapCaseFile(casePath, fileCase, registry, statusCodec)
-}
-
-// decodeCaseFile decodes JSON and disables unknown fields.
-func decodeCaseFile(rawJSON []byte) (caseFile, error) {
-	decoder := json.NewDecoder(bytes.NewReader(rawJSON))
-	decoder.DisallowUnknownFields()
-
-	var decoded caseFile
-	if err := decoder.Decode(&decoded); err != nil {
-		return caseFile{}, fmt.Errorf("decode: %w", err)
-	}
-
-	var trailing any
-	err := decoder.Decode(&trailing)
-	if err != io.EOF {
-		if err == nil {
-			return caseFile{}, errors.New("unexpected trailing JSON token")
-		}
-		return caseFile{}, fmt.Errorf("unexpected trailing JSON: %w", err)
-	}
-
-	return decoded, nil
-}
-
-// mapCaseFile validates required fields and parses payload.
-func mapCaseFile[C any, S comparable](
-	casePath string,
-	fileCase caseFile,
-	registry HandlerRegistry[C],
-	statusCodec StatusCodec[S],
-) (Case[C, S], error) {
-	caseName := strings.TrimSpace(fileCase.Name)
-	if caseName == "" {
-		return Case[C, S]{}, fmt.Errorf("%s: field name is required", casePath)
-	}
-
-	if len(fileCase.Steps) == 0 {
-		return Case[C, S]{}, fmt.Errorf("%s: field steps is required", casePath)
-	}
-
-	loadedSteps := make([]Step[C], 0, len(fileCase.Steps))
-	stepsByID := make(map[string]Step[C], len(fileCase.Steps))
-	lastActionStepID := ""
-	for index, fileStep := range fileCase.Steps {
-		fieldPath := fmt.Sprintf("steps[%d]", index)
-
-		loadedStep, err := mapStep(casePath, fieldPath, fileStep, registry)
+		expected, err := loadErrorExpectation(file.ExpectError, codec, success)
 		if err != nil {
-			return Case[C, S]{}, err
+			return nil, "", nil, fmt.Errorf("expect_error: %w", err)
 		}
-
-		if _, duplicated := stepsByID[loadedStep.ID]; duplicated {
-			return Case[C, S]{}, fmt.Errorf(
-				"%s: field %s.id: duplicate step id %q",
-				casePath,
-				fieldPath,
-				loadedStep.ID,
-			)
-		}
-
-		stepsByID[loadedStep.ID] = loadedStep
-		if loadedStep.Kind == StepKindAction {
-			lastActionStepID = loadedStep.ID
-		}
-
-		loadedSteps = append(loadedSteps, loadedStep)
+		return nil, "", expected, nil
 	}
-
-	assertSection, err := mapAssertSection(casePath, fileCase.Assert, statusCodec, stepsByID, lastActionStepID)
+	if len(file.Expect) == 0 {
+		if len(file.ExpectMode) != 0 {
+			return nil, "", nil, errors.New("expect_mode requires expect")
+		}
+		return nil, "", nil, nil
+	}
+	mode, err := loadMatchMode(file.ExpectMode)
 	if err != nil {
-		return Case[C, S]{}, err
+		return nil, "", nil, fmt.Errorf("expect_mode: %w", err)
 	}
-
-	return Case[C, S]{
-		Name:       caseName,
-		SourcePath: casePath,
-		Steps:      loadedSteps,
-		Assert:     assertSection,
-	}, nil
+	expect, err := loadResponseExpectation(file.Expect, mode, handler)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("expect: %w", err)
+	}
+	return expect, mode, nil, nil
 }
 
-// mapStep validates the handler, decodes the request and returns the finished step.
-func mapStep[C any](
-	casePath string,
-	fieldPath string,
-	rawStep stepFile,
-	registry HandlerRegistry[C],
-) (Step[C], error) {
-	stepID := strings.TrimSpace(rawStep.ID)
-	if stepID == "" {
-		return Step[C]{}, fmt.Errorf("%s: field %s.id is required", casePath, fieldPath)
+// loadErrorExpectation validates the shape and rejects the success code.
+func loadErrorExpectation(raw jsontext.Value, codec StatusCodec, success string) (*errorExpectation, error) {
+	if raw.Kind() != '{' {
+		return nil, errors.New("must be an object")
 	}
-
-	kind, err := parseStepKind(casePath, fieldPath, rawStep.Kind)
-	if err != nil {
-		return Step[C]{}, err
-	}
-
-	normalizedHandler := strings.TrimSpace(rawStep.Handler)
-	if normalizedHandler == "" {
-		return Step[C]{}, fmt.Errorf("%s: field %s.handler is required", casePath, fieldPath)
-	}
-
-	handler, err := registry.Resolve(normalizedHandler)
-	if err != nil {
-		supported := registry.Supported()
-		sort.Strings(supported)
-		return Step[C]{}, fmt.Errorf(
-			"%s: field %s.handler: unsupported handler %q; supported handlers: %s",
-			casePath,
-			fieldPath,
-			normalizedHandler,
-			strings.Join(supported, ", "),
-		)
-	}
-
-	rawRequest := rawStep.Request
-	if len(bytes.TrimSpace(rawRequest)) == 0 {
-		return Step[C]{}, fmt.Errorf("%s: field %s.request is required", casePath, fieldPath)
-	}
-
-	var request any
-	// Dynamic templates are resolved at runtime from the output of previous steps,
-	// therefore, the decode request must be deferred until the execution phase.
-	if requestContainsStepTemplate(rawRequest) {
-		request = stepDynamicRequest{raw: bytes.Clone(rawRequest)}
-	} else {
-		request, err = handler.DecodeRequest(rawRequest)
-		if err != nil {
-			return Step[C]{}, fmt.Errorf("%s: decode %s.request: %w", casePath, fieldPath, err)
-		}
-	}
-
-	retryValue, hasRetry, err := mapAwaitRetry(casePath, fieldPath, kind, rawStep.Retry)
-	if err != nil {
-		return Step[C]{}, err
-	}
-
-	var retry *AwaitRetry
-	if hasRetry {
-		retry = &retryValue
-	}
-
-	return Step[C]{
-		ID:          stepID,
-		Kind:        kind,
-		HandlerName: normalizedHandler,
-		Handler:     handler,
-		Request:     request,
-		Retry:       retry,
-	}, nil
-}
-
-// parseStepKind validates the kind of a step and converts it into a domain model.
-func parseStepKind(casePath, fieldPath string, rawKind stepKindFile) (StepKind, error) {
-	normalized := strings.TrimSpace(string(rawKind))
-	if normalized == "" {
-		return "", fmt.Errorf("%s: field %s.kind is required", casePath, fieldPath)
-	}
-
-	switch StepKind(normalized) {
-	case StepKindPrepare, StepKindAction, StepKindPublish, StepKindAwait, StepKindVerify, StepKindCleanup:
-		return StepKind(normalized), nil
-	default:
-		return "", fmt.Errorf(
-			"%s: field %s.kind: unsupported kind %q; allowed kinds: prepare, action, publish, await, verify, cleanup",
-			casePath,
-			fieldPath,
-			normalized,
-		)
-	}
-}
-
-// mapAwaitRetry validates the retry policy of the await step.
-func mapAwaitRetry(
-	casePath string,
-	fieldPath string,
-	kind StepKind,
-	retryFile *awaitRetryFile,
-) (AwaitRetry, bool, error) {
-	emptyRetry := AwaitRetry{
-		TimeoutMS:   0,
-		IntervalMS:  0,
-		MaxAttempts: 0,
-	}
-
-	if kind != StepKindAwait {
-		if retryFile != nil {
-			return emptyRetry, false, fmt.Errorf("%s: field %s.retry is allowed only for kind=await", casePath, fieldPath)
-		}
-		return emptyRetry, false, nil
-	}
-
-	if retryFile == nil {
-		return emptyRetry, false, fmt.Errorf("%s: field %s.retry is required for kind=await", casePath, fieldPath)
-	}
-
-	if retryFile.TimeoutMS <= 0 {
-		return emptyRetry, false, fmt.Errorf("%s: field %s.retry.timeout_ms must be > 0", casePath, fieldPath)
-	}
-	if retryFile.IntervalMS <= 0 {
-		return emptyRetry, false, fmt.Errorf("%s: field %s.retry.interval_ms must be > 0", casePath, fieldPath)
-	}
-	if retryFile.MaxAttempts <= 0 {
-		return emptyRetry, false, fmt.Errorf("%s: field %s.retry.max_attempts must be > 0", casePath, fieldPath)
-	}
-
-	return AwaitRetry{
-		TimeoutMS:   retryFile.TimeoutMS,
-		IntervalMS:  retryFile.IntervalMS,
-		MaxAttempts: retryFile.MaxAttempts,
-	}, true, nil
-}
-
-// mapAssertSection parses the assert block and validates the link to the response source.
-func mapAssertSection[C any, S comparable](
-	casePath string,
-	assertCase assertFileSection,
-	statusCodec StatusCodec[S],
-	stepsByID map[string]Step[C],
-	lastActionStepID string,
-) (Assert[S], error) {
-	code, err := statusCodec.Parse(assertCase.Code)
-	if err != nil {
-		return Assert[S]{}, fmt.Errorf("%s: field assert.code: %w", casePath, err)
-	}
-
-	responseFromStep := strings.TrimSpace(assertCase.ResponseFromStep)
-	targetStep, hasTargetStep := stepsByID[responseFromStep]
-	if responseFromStep != "" && !hasTargetStep {
-		return Assert[S]{}, fmt.Errorf(
-			"%s: field assert.response_from_step: unknown step id %q",
-			casePath,
-			responseFromStep,
-		)
-	}
-
-	responseProvided := len(bytes.TrimSpace(assertCase.Response)) > 0
-	if responseProvided && responseFromStep == "" && lastActionStepID == "" {
-		return Assert[S]{}, fmt.Errorf(
-			"%s: field assert.response requires at least one action step when assert.response_from_step is empty",
-			casePath,
-		)
-	}
-
-	if responseFromStep == "" && lastActionStepID != "" {
-		targetStep = stepsByID[lastActionStepID]
-		hasTargetStep = true
-	}
-
-	responseMode, err := parseResponseMode(assertCase.ResponseMode)
-	if err != nil {
-		return Assert[S]{}, fmt.Errorf("%s: field assert.response_mode: %w", casePath, err)
-	}
-
-	loadedAssert := Assert[S]{
-		Code:             code,
-		MessageContains:  assertCase.MessageContains,
-		Response:         nil,
-		ResponseFromStep: responseFromStep,
-		ResponseMode:     responseMode,
-	}
-	if code != statusCodec.Success() {
-		if assertCase.ResponseMode != "" {
-			return Assert[S]{}, fmt.Errorf(
-				"%s: field assert.response_mode requires code=%v",
-				casePath,
-				statusCodec.Success(),
-			)
-		}
-		return loadedAssert, nil
-	}
-
-	expectedResponse, err := mapSuccessAssertResponse(
-		casePath,
-		assertCase.Response,
-		responseProvided,
-		hasTargetStep,
-		targetStep,
-		responseMode,
-		statusCodec.Success(),
-	)
-	if err != nil {
-		return Assert[S]{}, err
-	}
-	loadedAssert.Response = expectedResponse
-
-	return loadedAssert, nil
-}
-
-// mapSuccessAssertResponse loads the expected response for a successful assert script.
-func mapSuccessAssertResponse[C any, S comparable](
-	casePath string,
-	rawResponse json.RawMessage,
-	responseProvided bool,
-	hasTargetStep bool,
-	targetStep Step[C],
-	responseMode ResponseMode,
-	successCode S,
-) (any, error) {
-	if !responseProvided {
-		return nil, fmt.Errorf(
-			"%s: field assert.response is required for code=%v",
-			casePath,
-			successCode,
-		)
-	}
-	if !hasTargetStep {
-		return nil, fmt.Errorf(
-			"%s: field assert.response cannot be decoded because no target step is available",
-			casePath,
-		)
-	}
-
-	if responseMode == ResponseModePartial {
-		expectedResponse, decodeErr := DecodeExpectedJSON(rawResponse)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("%s: decode raw assert.response: %w", casePath, decodeErr)
-		}
-		return expectedResponse, nil
-	}
-
-	rawExpectedResponse, rawDecodeErr := decodeRawExpectedResponse(rawResponse)
-	if rawDecodeErr != nil {
-		return nil, fmt.Errorf("%s: decode raw assert.response: %w", casePath, rawDecodeErr)
-	}
-	if responseTemplateContainsSpecialMatcher(rawExpectedResponse) {
-		return rawExpectedResponse, nil
-	}
-
-	expectedResponse, decodeErr := targetStep.Handler.DecodeExpectedResponse(rawResponse)
-	if decodeErr != nil {
-		return nil, fmt.Errorf("%s: decode assert.response: %w", casePath, decodeErr)
-	}
-
-	return expectedResponse, nil
-}
-
-// decodeRawExpectedResponse decodes a partial response without losing the JSON numeric type.
-func decodeRawExpectedResponse(raw json.RawMessage) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	var result any
-	if err := decoder.Decode(&result); err != nil {
+	var file expectErrorFile
+	if err := DecodeStrictJSON(raw, &file); err != nil {
 		return nil, err
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("trailing data")
+	code, err := loadStatus(file.Code, codec)
+	if err != nil {
+		return nil, err
 	}
-
-	return result, nil
+	if code == success {
+		return nil, fmt.Errorf("code %q must not be the success code", code)
+	}
+	text, err := optionalString(file.MessageContains)
+	if err != nil {
+		return nil, fmt.Errorf("message_contains: %w", err)
+	}
+	return &errorExpectation{code: code, messageContains: text}, nil
 }
 
-// parseResponseMode returns the response comparison mode for the assert block.
-func parseResponseMode(raw ResponseMode) (ResponseMode, error) {
-	switch raw {
-	case "", ResponseModeExact:
-		return ResponseModeExact, nil
-	case ResponseModePartial:
-		return ResponseModePartial, nil
-	default:
-		return "", fmt.Errorf(
-			"unsupported value %q; allowed values are %q and %q",
-			raw,
-			ResponseModeExact,
-			ResponseModePartial,
-		)
+// loadStatus requires a fixture code before asking the codec to canonicalize it.
+func loadStatus(raw string, codec StatusCodec) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", errors.New("code is required")
 	}
+	code, err := codec.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("code: %w", err)
+	}
+	return code, nil
+}
+
+// mapAssertSection validates the case result and compiles any top-level response.
+func mapAssertSection[C any](raw jsontext.Value, steps []Step[C], indexes map[string]int, hasStepExpectation bool,
+	codec StatusCodec, success string,
+) (Assert, error) {
+	if len(raw) == 0 && hasStepExpectation {
+		return Assert{Code: success, MessageContains: "", Response: nil, ResponseFromStep: "", ResponseMode: ""}, nil
+	}
+	if raw.Kind() != '{' {
+		return Assert{}, errors.New("assert must be an object or omitted when a step declares an expectation")
+	}
+	var file assertFileSection
+	if err := DecodeStrictJSON(raw, &file); err != nil {
+		return Assert{}, err
+	}
+	code, err := loadStatus(file.Code, codec)
+	if err != nil {
+		return Assert{}, err
+	}
+	msg, err := optionalString(file.MessageContains)
+	if err != nil {
+		return Assert{}, fmt.Errorf("message_contains: %w", err)
+	}
+	target, err := optionalString(file.ResponseFromStep)
+	if err != nil {
+		return Assert{}, fmt.Errorf("response_from_step: %w", err)
+	}
+	target = strings.TrimSpace(target)
+	if targetErr := validateResponseTarget(target, steps, indexes); targetErr != nil {
+		return Assert{}, targetErr
+	}
+	assertion := Assert{Code: code, MessageContains: msg, Response: nil, ResponseFromStep: target, ResponseMode: ""}
+	if code != success {
+		if len(file.ResponseMode) != 0 {
+			return Assert{}, fmt.Errorf("response_mode requires code=%s", success)
+		}
+		return assertion, nil
+	}
+	return mapSuccessfulAssert(assertion, file, steps, indexes, hasStepExpectation)
+}
+
+// validateResponseTarget rejects explicit targets that cannot produce an output.
+func validateResponseTarget[C any](target string, steps []Step[C], indexes map[string]int) error {
+	if target == "" {
+		return nil
+	}
+	i, ok := indexes[target]
+	if !ok {
+		return fmt.Errorf("response_from_step: unknown step id %q", target)
+	}
+	if steps[i].expectError != nil {
+		return fmt.Errorf("response_from_step %q points to an expect_error step", target)
+	}
+	return nil
+}
+
+// mapSuccessfulAssert prepares a response expectation against its probable target.
+func mapSuccessfulAssert[C any](assertion Assert, file assertFileSection, steps []Step[C], indexes map[string]int,
+	hasStepExpectation bool,
+) (Assert, error) {
+	if len(file.Response) == 0 {
+		if !hasStepExpectation {
+			return Assert{}, fmt.Errorf("response is required for code=%s without step expectations", assertion.Code)
+		}
+		if len(file.ResponseMode)+len(file.ResponseFromStep)+len(file.MessageContains) > 0 {
+			return Assert{}, errors.New("response_mode, response_from_step and message_contains require response")
+		}
+		return assertion, nil
+	}
+	target, err := fixtureResponseTarget(steps, indexes, assertion.ResponseFromStep)
+	if err != nil {
+		return Assert{}, err
+	}
+	mode, err := loadMatchMode(file.ResponseMode)
+	if err != nil {
+		return Assert{}, fmt.Errorf("response_mode: %w", err)
+	}
+	result, err := loadResponseExpectation(file.Response, mode, target.Handler)
+	if err != nil {
+		return Assert{}, fmt.Errorf("response: %w", err)
+	}
+	assertion.Response = result
+	assertion.ResponseMode = mode
+	return assertion, nil
+}
+
+// fixtureResponseTarget selects the last action capable of producing a successful output.
+func fixtureResponseTarget[C any](steps []Step[C], indexes map[string]int, target string) (Step[C], error) {
+	if target != "" {
+		return steps[indexes[target]], nil
+	}
+	for _, step := range slices.Backward(steps) {
+		if step.Kind == StepKindAction && step.expectError == nil {
+			return step, nil
+		}
+	}
+	return Step[C]{}, errors.New("assert.response requires an output-producing action step or response_from_step")
+}
+
+// loadMatchMode parses a field whose absence defaults to exact.
+func loadMatchMode(raw jsontext.Value) (MatchMode, error) {
+	if len(raw) == 0 {
+		return MatchModeExact, nil
+	}
+	text, err := optionalString(raw)
+	if err != nil {
+		return "", err
+	}
+	if text == "" {
+		return "", errors.New("expected exact or partial")
+	}
+	return parseResponseMode(ResponseMode(text))
+}
+
+// parseResponseMode validates the selected comparison strategy.
+func parseResponseMode(mode MatchMode) (MatchMode, error) {
+	switch mode {
+	case "", MatchModeExact:
+		return MatchModeExact, nil
+	case MatchModePartial:
+		return MatchModePartial, nil
+	default:
+		return "", fmt.Errorf("unsupported value %q; allowed values are %q and %q", mode, MatchModeExact, MatchModePartial)
+	}
+}
+
+// optionalString distinguishes an omitted field from a supplied non-string value.
+func optionalString(raw jsontext.Value) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if raw.Kind() != '"' {
+		return "", errors.New("must be a string")
+	}
+	var text string
+	err := DecodeStrictJSON(raw, &text)
+	return text, err
 }
 
 // jsoncParserState describes the current state of the JSONC parser.

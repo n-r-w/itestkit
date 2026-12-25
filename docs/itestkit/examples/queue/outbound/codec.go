@@ -1,3 +1,5 @@
+//go:build integration
+
 // Package kafkaoutbound demonstrates a ready-to-use outbound Kafka preset for JSONC cases.
 package kafkaoutbound
 
@@ -6,26 +8,23 @@ import (
 	"strings"
 )
 
-// outboundStatus defines test status codes for kafkaoutbound example.
-type outboundStatus string
-
 const (
 	// outboundStatusOK indicates successful case execution.
-	outboundStatusOK outboundStatus = "OK"
+	outboundStatusOK string = "OK"
 	// outboundStatusError indicates expected failing case execution.
-	outboundStatusError outboundStatus = "ERROR"
+	outboundStatusError string = "ERROR"
 )
 
-// outboundStatusCodec converts string status from JSONC into domain type.
+// outboundStatusCodec normalizes and validates fixture string status codes.
 type outboundStatusCodec struct{}
 
 // Parse parses case status code string.
-func (outboundStatusCodec) Parse(raw string) (outboundStatus, error) {
+func (outboundStatusCodec) Parse(raw string) (string, error) {
 	normalized := strings.ToUpper(strings.TrimSpace(raw))
 	switch normalized {
-	case string(outboundStatusOK):
+	case outboundStatusOK:
 		return outboundStatusOK, nil
-	case string(outboundStatusError):
+	case outboundStatusError:
 		return outboundStatusError, nil
 	default:
 		return outboundStatusError, fmt.Errorf("unsupported status %q", raw)
@@ -33,7 +32,7 @@ func (outboundStatusCodec) Parse(raw string) (outboundStatus, error) {
 }
 
 // Success returns success status code.
-func (outboundStatusCodec) Success() outboundStatus {
+func (outboundStatusCodec) Success() string {
 	return outboundStatusOK
 }
 
@@ -41,7 +40,7 @@ func (outboundStatusCodec) Success() outboundStatus {
 type outboundErrorInspector struct{}
 
 // FromError maps runtime error to ERROR status.
-func (outboundErrorInspector) FromError(err error) (code outboundStatus, message string, ok bool) {
+func (outboundErrorInspector) FromError(err error) (code, message string, ok bool) {
 	if err == nil {
 		return outboundStatusError, "", false
 	}

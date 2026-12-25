@@ -1,8 +1,13 @@
 package testcalendar
 
 import (
-	"encoding/json"
+	"context"
+	"encoding/json/v2"
 	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/n-r-w/itestkit/v2"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -209,15 +214,60 @@ func TestTransformJSONC_IgnoresCommentContent(t *testing.T) {
 func TestTransformJSONC_ProducesStandardJSON(t *testing.T) {
 	t.Parallel()
 
+	// Arrange.
 	calendar := New()
 	content := []byte(`{
   "date": "<test_date+9d>",
 }`)
 
+	// Act.
 	transformed, err := calendar.transformJSONC(content)
+
+	// Assert.
 	require.NoError(t, err)
-	assert.True(t, json.Valid(transformed))
-	assert.JSONEq(t, `{"date": "2026-03-10"}`, string(transformed))
+	var decoded map[string]string
+	require.NoError(t, json.Unmarshal(transformed, &decoded))
+	assert.Equal(t, map[string]string{"date": "2026-03-10"}, decoded)
+}
+
+// TestWrapSource_LoadCases checks the macro and trailing-comma boundary of wrapped fixtures.
+func TestWrapSource_LoadCases(t *testing.T) {
+	t.Parallel()
+
+	// Arrange.
+	const casePath = "cases/date.jsonc"
+	const fixture = `{
+		// The core loader itself accepts comments.
+		"name":"calendar boundary",
+		"steps":[{"id":"echo","kind":"action","handler":"Echo",
+			"request":{"date":"<test_date+9d>"},"expect":{"date":"2026-03-10"}}]`
+	plain := fstest.MapFS{casePath: &fstest.MapFile{
+		Data: []byte(fixture + `}`), Mode: 0, ModTime: time.Time{}, Sys: nil,
+	}}
+	trailing := fstest.MapFS{casePath: &fstest.MapFile{
+		Data: []byte(fixture + `,}`), Mode: 0, ModTime: time.Time{}, Sys: nil,
+	}}
+	registry := itestkit.NewMapRegistry(map[string]itestkit.Handler[struct{}]{
+		"Echo": itestkit.JSONHandler(func(_ context.Context, _ struct{}, r map[string]string) (map[string]string, error) {
+			return r, nil
+		}),
+	})
+
+	// Act.
+	wrappedCases, wrappedErr := itestkit.LoadCases(New().WrapSource(trailing), "cases", registry)
+	plainCases, plainErr := itestkit.LoadCases(plain, "cases", registry)
+	_, trailingErr := itestkit.LoadCases(trailing, "cases", registry)
+
+	// Assert.
+	require.NoError(t, wrappedErr)
+	require.NoError(t, plainErr)
+	require.Error(t, trailingErr)
+	require.Len(t, wrappedCases, 1)
+	require.Len(t, plainCases, 1)
+	require.Len(t, wrappedCases[0].Steps, 1)
+	require.Len(t, plainCases[0].Steps, 1)
+	assert.Equal(t, map[string]string{"date": "2026-03-10"}, wrappedCases[0].Steps[0].Request)
+	assert.Equal(t, map[string]string{"date": "<test_date+9d>"}, plainCases[0].Steps[0].Request)
 }
 
 // TestTransformJSONC_RejectsMalformedCalendarPlaceholder checks that the unclosed <test_... macro does not go further as a regular string.

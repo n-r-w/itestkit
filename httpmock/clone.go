@@ -2,7 +2,7 @@
 package httpmock
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"strings"
 )
@@ -39,21 +39,6 @@ func cloneCall(call CallExpectation) CallExpectation {
 		FormBodySubset: cloneValues(call.FormBodySubset),
 		Response:       cloneResponse(call.Response),
 	}
-}
-
-// cloneObservedRequests returns a deep copy of observed requests.
-func cloneObservedRequests(requests []ObservedRequest) []ObservedRequest {
-	cloned := make([]ObservedRequest, len(requests))
-	for index, request := range requests {
-		cloned[index] = ObservedRequest{
-			Method:  request.Method,
-			Path:    request.Path,
-			Query:   cloneValues(request.Query),
-			Headers: cloneValues(request.Headers),
-			Body:    request.Body,
-		}
-	}
-	return cloned
 }
 
 // cloneHeader returns a copy of HTTP headers with canonical header names.
@@ -106,11 +91,11 @@ func cloneValues(values map[string][]string) map[string][]string {
 }
 
 // cloneRawMessage returns a deep copy of raw JSON.
-func cloneRawMessage(raw json.RawMessage) json.RawMessage {
+func cloneRawMessage(raw jsontext.Value) jsontext.Value {
 	if raw == nil {
 		return nil
 	}
-	return append(json.RawMessage(nil), raw...)
+	return append(jsontext.Value(nil), raw...)
 }
 
 // cloneStrings returns a copy of string slice values.

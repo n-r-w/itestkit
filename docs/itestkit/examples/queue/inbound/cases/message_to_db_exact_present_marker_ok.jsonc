@@ -11,10 +11,13 @@
         {
             "id": "publish-order",
             "kind": "publish",
-            "handler": "PublishOrder",
+            "handler": "PublishMessage",
             "request": {
-                "order_id": "order-present-exact",
-                "amount": 4200
+                "topic": "orders",
+                "payload": {
+                    "order_id": "order-present-exact",
+                    "amount": 4200
+                }
             }
         },
         {

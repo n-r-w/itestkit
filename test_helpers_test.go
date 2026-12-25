@@ -1,7 +1,7 @@
 package itestkit
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,18 +19,34 @@ func newMockHandler(t *testing.T, ctrl *gomock.Controller) *MockHandler[any] {
 
 	handler := NewMockHandler[any](ctrl)
 	handler.EXPECT().DecodeRequest(gomock.Any()).AnyTimes().DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
 	handler.EXPECT().DecodeExpectedResponse(gomock.Any()).AnyTimes().DoAndReturn(
-		func(raw json.RawMessage) (any, error) {
+		func(raw jsontext.Value) (any, error) {
 			return decodeJSON(raw)
 		},
 	)
 
 	return handler
 }
+
+// testHarnessFactory adapts a generated suite factory for internal runner tests.
+type testHarnessFactory struct {
+	*MockSuiteCaseHarnessFactory[struct{}, any]
+}
+
+// newMockHarnessFactory creates a generated factory with an empty suite context.
+func newMockHarnessFactory(ctrl *gomock.Controller) testHarnessFactory {
+	return testHarnessFactory{MockSuiteCaseHarnessFactory: NewMockSuiteCaseHarnessFactory[struct{}, any](ctrl)}
+}
+
+// New forwards to the mocked public case-harness contract.
+func (f testHarnessFactory) New(t *testing.T) any { return f.NewCaseHarness(t, struct{}{}) }
+
+// identityResponse returns the supplied mock response unchanged.
+func identityResponse(value any) (any, error) { return value, nil }
 
 // newMockCaseSource creates a gomock case source on top of MapFS.
 func newMockCaseSource(t *testing.T, ctrl *gomock.Controller, source fstest.MapFS) *MockCaseSource {
@@ -71,10 +87,10 @@ func newMockRegistry(t *testing.T, ctrl *gomock.Controller, handlers map[string]
 }
 
 // newMockStatusCodec creates a gomock status codec with parsing test codes.
-func newMockStatusCodec(t *testing.T, ctrl *gomock.Controller) *MockStatusCodec[testStatus] {
+func newMockStatusCodec(t *testing.T, ctrl *gomock.Controller) *MockStatusCodec {
 	t.Helper()
 
-	codec := NewMockStatusCodec[testStatus](ctrl)
+	codec := NewMockStatusCodec(ctrl)
 	codec.EXPECT().Parse(gomock.Any()).AnyTimes().DoAndReturn(
 		func(raw string) (testStatus, error) {
 			return parseTestStatus(raw)
@@ -100,7 +116,7 @@ func sortedHandlerNames(handlers map[string]Handler[any]) []string {
 }
 
 // testStatus specifies the status for kernel tests.
-type testStatus string
+type testStatus = string
 
 const (
 	testStatusOK     testStatus = "OK"
@@ -111,9 +127,9 @@ const (
 func parseTestStatus(raw string) (testStatus, error) {
 	normalized := strings.ToUpper(strings.TrimSpace(raw))
 	switch normalized {
-	case string(testStatusOK):
+	case testStatusOK:
 		return testStatusOK, nil
-	case string(testStatusFailed):
+	case testStatusFailed:
 		return testStatusFailed, nil
 	default:
 		return testStatusFailed, fmt.Errorf("unsupported status: %q", raw)

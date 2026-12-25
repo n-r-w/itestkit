@@ -31,7 +31,7 @@ linters:
     - errname
     - errorlint
     - exhaustive
-    - exhaustruct
+    - exhaustruct_v5
     - forbidigo
     - gocheckcompilerdirectives
     - gochecknoglobals
@@ -116,7 +116,7 @@ linters:
         - dupImport
         - octalLiteral
         - hugeParam
-    exhaustruct:
+    exhaustruct_v5:
       include: []
       exclude: []
       allow-empty: true
@@ -126,6 +126,10 @@ linters:
   exclusions:
     generated: lax
     rules:
+      # These fixtures rely on zero-valued filesystem metadata.
+      - linters: [exhaustruct_v5]
+        path: (^|/)loader_test\.go$
+        text: '^fstest\.MapFile is missing fields '
       - linters:
           - perfsprint
           - dupl

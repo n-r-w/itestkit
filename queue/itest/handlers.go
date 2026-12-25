@@ -1,15 +1,15 @@
-// Package itest contains ready-made preset handlers for outbound checks in the itestkit pipeline.
 package itest
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"sort"
 
-	"github.com/n-r-w/itestkit"
-	"github.com/n-r-w/itestkit/queue/probe"
+	"github.com/n-r-w/itestkit/v2"
+	"github.com/n-r-w/itestkit/v2/queue/probe"
 )
 
 // PlanOutboundHandlerName captures the name of the wait scheduling preset handler.
@@ -45,7 +45,7 @@ type PlanOutboundHandler[C OutboundHarness] struct{}
 var _ itestkit.Handler[OutboundHarness] = (*PlanOutboundHandler[OutboundHarness])(nil)
 
 // DecodeRequest decodes the outbound message expectation contract.
-func (PlanOutboundHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
+func (PlanOutboundHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	expectation := probe.OutboundExpectation{
 		Topic:         "",
 		Key:           nil,
@@ -69,7 +69,7 @@ func (PlanOutboundHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes the expected response from the prepare step.
-func (PlanOutboundHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (PlanOutboundHandler[C]) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &PlanOutboundResponse{Topic: "", ExpectedCount: 0, Planned: false}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return response, nil
@@ -110,7 +110,7 @@ type AwaitOutboundHandler[C OutboundHarness] struct{}
 var _ itestkit.Handler[OutboundHarness] = (*AwaitOutboundHandler[OutboundHarness])(nil)
 
 // DecodeRequest decodes an empty await step request.
-func (AwaitOutboundHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
+func (AwaitOutboundHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &emptyRequest{}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return request, nil
@@ -123,7 +123,7 @@ func (AwaitOutboundHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes the awaited result.
-func (AwaitOutboundHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (AwaitOutboundHandler[C]) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &probe.CheckResult{MatchedCount: 0, ObservedMessages: nil, LastMismatchReason: ""}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return response, nil
@@ -160,7 +160,7 @@ type VerifyOutboundHandler[C OutboundHarness] struct{}
 var _ itestkit.Handler[OutboundHarness] = (*VerifyOutboundHandler[OutboundHarness])(nil)
 
 // DecodeRequest decodes an empty verify step request.
-func (VerifyOutboundHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
+func (VerifyOutboundHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &emptyRequest{}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return request, nil
@@ -173,7 +173,7 @@ func (VerifyOutboundHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) 
 }
 
 // DecodeExpectedResponse decodes the expected verify result.
-func (VerifyOutboundHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (VerifyOutboundHandler[C]) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &probe.CheckResult{MatchedCount: 0, ObservedMessages: nil, LastMismatchReason: ""}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return response, nil
@@ -210,7 +210,7 @@ type CleanupBrokerHandler[C OutboundHarness] struct{}
 var _ itestkit.Handler[OutboundHarness] = (*CleanupBrokerHandler[OutboundHarness])(nil)
 
 // DecodeRequest decodes an empty cleanup request.
-func (CleanupBrokerHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
+func (CleanupBrokerHandler[C]) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &emptyRequest{}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return request, nil
@@ -223,7 +223,7 @@ func (CleanupBrokerHandler[C]) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes the expected cleanup response.
-func (CleanupBrokerHandler[C]) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (CleanupBrokerHandler[C]) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &CleanupBrokerResponse{Cleaned: false}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return response, nil
@@ -306,17 +306,17 @@ func castProbeCheckResult(response any) (probe.CheckResult, error) {
 }
 
 // canonicalizeRawJSON formats raw JSON into deterministic form.
-func canonicalizeRawJSON(raw json.RawMessage) (json.RawMessage, error) {
+func canonicalizeRawJSON(raw jsontext.Value) (jsontext.Value, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil
 	}
 
-	var payload any
-	if err := itestkit.DecodeStrictJSON(raw, &payload); err != nil {
+	payload, err := itestkit.DecodeExpectedJSON(raw)
+	if err != nil {
 		return nil, err
 	}
 
-	normalized, err := json.Marshal(payload)
+	normalized, err := json.Marshal(payload, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("marshal json: %w", err)
 	}

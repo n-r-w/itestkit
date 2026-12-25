@@ -3,7 +3,7 @@ package extapiasync
 import (
 	"testing"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // newAsyncRegistry builds the full handler set for the extapiasync example.
@@ -18,31 +18,14 @@ func newAsyncRegistry() itestkit.MapRegistry[*asyncClient] {
 	})
 }
 
-// asyncHarnessFactory creates an isolated harness and implements suite lifecycle.
+// asyncHarnessFactory creates an isolated harness.
 type asyncHarnessFactory struct{}
 
 var (
-	_ itestkit.HarnessFactory[*asyncClient]                    = (*asyncHarnessFactory)(nil)
-	_ itestkit.SuiteLifecycle[struct{}]                        = (*asyncHarnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, *asyncClient] = (*asyncHarnessFactory)(nil)
 )
 
-// New creates a new in-memory client for a case.
-func (asyncHarnessFactory) New(_ *testing.T) *asyncClient {
+// NewCaseHarness creates isolated state for one scenario.
+func (asyncHarnessFactory) NewCaseHarness(_ *testing.T, _ struct{}) *asyncClient {
 	return newAsyncClient()
-}
-
-// SetupSuite prepares suite context; no resources are created in this example.
-func (asyncHarnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources; nothing to release in this example.
-func (asyncHarnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
-
-// NewCaseHarness creates a case-level harness on top of suite context.
-func (factory asyncHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *asyncClient {
-	return factory.New(t)
 }

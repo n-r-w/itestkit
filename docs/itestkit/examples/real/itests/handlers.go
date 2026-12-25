@@ -1,17 +1,14 @@
 package itests
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
+	"encoding/json/jsontext"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
-	"github.com/n-r-w/itestkit"
 	"github.com/n-r-w/itestkit/docs/itestkit/examples/real/service"
+	"github.com/n-r-w/itestkit/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
@@ -100,9 +97,9 @@ type seedOrdersHandler struct{}
 var _ itestkit.Handler[*caseHarness] = (*seedOrdersHandler)(nil)
 
 // DecodeRequest decodes SeedOrders request JSON.
-func (seedOrdersHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (seedOrdersHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &seedOrdersRequest{Orders: make([]seedOrder, 0)}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode SeedOrders request: %w", err)
 	}
 
@@ -110,12 +107,12 @@ func (seedOrdersHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected SeedOrders response.
-func (seedOrdersHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (seedOrdersHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &seedOrdersResponse{Seeded: 0, Orders: make([]seedOrder, 0)}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode SeedOrders response: %w", err)
 	}
 
@@ -179,9 +176,9 @@ type planExternalCallsHandler struct{}
 var _ itestkit.Handler[*caseHarness] = (*planExternalCallsHandler)(nil)
 
 // DecodeRequest decodes PlanExternalCalls request JSON.
-func (planExternalCallsHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (planExternalCallsHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &planExternalCallsRequest{Calls: make([]planExternalCall, 0)}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalCalls request: %w", err)
 	}
 
@@ -189,12 +186,12 @@ func (planExternalCallsHandler) DecodeRequest(raw json.RawMessage) (any, error) 
 }
 
 // DecodeExpectedResponse decodes expected PlanExternalCalls response.
-func (planExternalCallsHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (planExternalCallsHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &planExternalCallsResponse{Planned: false, Calls: make([]planExternalCall, 0)}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalCalls response: %w", err)
 	}
 
@@ -259,9 +256,9 @@ type callOrderAPIHandler struct{}
 var _ itestkit.Handler[*caseHarness] = (*callOrderAPIHandler)(nil)
 
 // DecodeRequest decodes CallOrderAPI request JSON.
-func (callOrderAPIHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (callOrderAPIHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &callOrderAPIRequest{OrderID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode CallOrderAPI request: %w", err)
 	}
 
@@ -269,9 +266,9 @@ func (callOrderAPIHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected CallOrderAPI response.
-func (callOrderAPIHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (callOrderAPIHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &normalizedCallOrderAPIResponse{Status: ""}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode CallOrderAPI response: %w", err)
 	}
 
@@ -313,9 +310,9 @@ type verifyExternalCallsHandler struct{}
 var _ itestkit.Handler[*caseHarness] = (*verifyExternalCallsHandler)(nil)
 
 // DecodeRequest decodes VerifyExternalCalls request JSON.
-func (verifyExternalCallsHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (verifyExternalCallsHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &verifyExternalCallsRequest{ExpectedServices: make([]string, 0), ExpectedCalls: 0}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalCalls request: %w", err)
 	}
 
@@ -323,7 +320,7 @@ func (verifyExternalCallsHandler) DecodeRequest(raw json.RawMessage) (any, error
 }
 
 // DecodeExpectedResponse decodes expected VerifyExternalCalls response.
-func (verifyExternalCallsHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (verifyExternalCallsHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &verifyExternalCallsResponse{
 		Called:     false,
 		CallsCount: 0,
@@ -332,7 +329,7 @@ func (verifyExternalCallsHandler) DecodeExpectedResponse(raw json.RawMessage) (a
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalCalls response: %w", err)
 	}
 
@@ -416,13 +413,13 @@ type verifyOrderStateHandler struct{}
 var _ itestkit.Handler[*caseHarness] = (*verifyOrderStateHandler)(nil)
 
 // DecodeRequest decodes VerifyOrderState request JSON.
-func (verifyOrderStateHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (verifyOrderStateHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &verifyOrderStateRequest{
 		OrderID:                  "",
 		ExpectedStatus:           "",
 		ExpectedExternalServices: make([]string, 0),
 	}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode VerifyOrderState request: %w", err)
 	}
 
@@ -430,7 +427,7 @@ func (verifyOrderStateHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected VerifyOrderState response.
-func (verifyOrderStateHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (verifyOrderStateHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &verifyOrderStateResponse{
 		OrderID:          "",
 		Amount:           0,
@@ -440,7 +437,7 @@ func (verifyOrderStateHandler) DecodeExpectedResponse(raw json.RawMessage) (any,
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode VerifyOrderState response: %w", err)
 	}
 
@@ -536,20 +533,4 @@ func parseServingStatus(raw string) (grpc_health_v1.HealthCheckResponse_ServingS
 			raw,
 		)
 	}
-}
-
-// decodeStrictJSON performs strict JSON decode:
-// 1) disallows unknown fields;
-// 2) disallows trailing data.
-func decodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
-	}
-
-	return nil
 }

@@ -1,0 +1,9 @@
+{
+  // A valid query can still fail in the driver and satisfy the expected status.
+  "name": "driver error is inspectable",
+  "steps": [
+    {"id":"query","kind":"action","handler":"QuerySQL",
+     "request":{"sql":"SELECT 1","format":"column"},
+     "expect_error":{"code":"ERROR","message_contains":"driver unavailable"}}
+  ]
+}

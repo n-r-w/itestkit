@@ -2,28 +2,22 @@
 package itestkit
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
-	"reflect"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/cenkalti/backoff/v5"
-	"github.com/google/go-cmp/cmp"
 	"github.com/pmezard/go-difflib/difflib"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
-	"google.golang.org/protobuf/proto"
-
-	"github.com/n-r-w/itestkit/internal/protojsonview"
 )
 
 const (
@@ -37,25 +31,14 @@ const (
 	diffExpectedFileName = "expected"
 	// diffActualFileName labels the actual response side in unified diffs.
 	diffActualFileName = "actual"
-	// partialResponseAbsentMatcherKey marks a field that must not exist in the normalized response.
-	partialResponseAbsentMatcherKey = "$absent"
-	// responsePresentMatcherKey marks a field that must exist in the normalized response with any value.
-	responsePresentMatcherKey = "$present"
-	// responseSameInstantMatcherKey compares RFC3339 timestamps by the represented instant.
-	responseSameInstantMatcherKey = "$same_instant"
-	// responseRFC3339MatcherKey requires an RFC3339 date-time string without fixing the instant.
-	responseRFC3339MatcherKey = "$rfc3339"
-	// responseMatchesMatcherKey compares string fields by regular expression.
-	responseMatchesMatcherKey = "$matches"
-	// responseNotEmptyMatcherKey requires a string, array, or object with at least one element.
-	responseNotEmptyMatcherKey = "$not_empty"
 )
 
-// RunCasesOption configures the behavior of RunCases.
-type RunCasesOption func(*runCasesConfig)
+// harnessFactory creates the harness used by a case subtest.
+type harnessFactory[C any] interface{ New(*testing.T) C }
 
 // suiteHarnessFactory associates a suite context with a case-level harness factory.
 type suiteHarnessFactory[SC any, C any] struct {
+	// suiteContext is the shared context from the suite setup.
 	suiteContext SC
 	caseFactory  SuiteCaseHarnessFactory[SC, C]
 }
@@ -68,25 +51,37 @@ func (factory suiteHarnessFactory[SC, C]) New(t *testing.T) C {
 // ParallelismLimiter bounds concurrent cases across RunCases calls that share it.
 // Create one with NewParallelismLimiter before passing it to WithParallelismLimiter.
 type ParallelismLimiter struct {
-	// slots accounts for cases active across the participating runs.
-	slots *semaphore.Weighted
-	// limit is the total number of case slots.
+	// slots creates one shared semaphore on first admission, after test flag parsing.
+	slots func() *semaphore.Weighted
+	// limit is the configured capacity before applying -parallel.
 	limit int
 }
 
 // NewParallelismLimiter creates a shared limiter. Nonpositive limits use DefaultParallelCasesLimit.
 func NewParallelismLimiter(limit int) *ParallelismLimiter {
 	limit = parallelismLimitOrDefault(limit)
-	return &ParallelismLimiter{slots: semaphore.NewWeighted(int64(limit)), limit: limit}
+	return &ParallelismLimiter{
+		limit: limit,
+		slots: sync.OnceValue(func() *semaphore.Weighted {
+			return semaphore.NewWeighted(int64(capByTestParallel(limit)))
+		}),
+	}
 }
 
-// Limit returns the total number of cases that can execute concurrently using the limiter.
+// Limit returns the combined capacity, capped by an explicit go test -parallel.
+// Before flag parsing it reports the configured capacity without reserving slots.
 func (limiter *ParallelismLimiter) Limit() int {
-	return limiter.limit
+	return capByTestParallel(limiter.limit)
 }
+
+// RunCasesOption configures the behavior of RunCases.
+type RunCasesOption func(*runCasesConfig)
 
 // runCasesConfig stores parameters for running cases.
 type runCasesConfig struct {
+	inspector ErrorInspector
+	// skip filters individual cases before harness creation.
+	skip func(CaseInfo) (bool, string)
 	// failFast stops execution after the first failed case.
 	failFast bool
 	// parallel enables concurrent case execution.
@@ -102,6 +97,8 @@ type runCasesConfig struct {
 // defaultRunCasesConfig returns the default configuration.
 func defaultRunCasesConfig() runCasesConfig {
 	return runCasesConfig{
+		inspector:            AlwaysOKStatus(),
+		skip:                 nil,
 		failFast:             true,
 		parallel:             false,
 		parallelismLimit:     DefaultParallelCasesLimit,
@@ -112,7 +109,22 @@ func defaultRunCasesConfig() runCasesConfig {
 
 // effectiveParallelismLimit returns the current limit of parallel cases.
 func (config runCasesConfig) effectiveParallelismLimit() int {
-	return parallelismLimitOrDefault(config.parallelismLimit)
+	return capByTestParallel(parallelismLimitOrDefault(config.parallelismLimit))
+}
+
+// capByTestParallel considers only explicitly set flags, not Go's GOMAXPROCS default.
+func capByTestParallel(limit int) int {
+	if !flag.Parsed() {
+		return limit
+	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test.parallel" {
+			if n, err := strconv.Atoi(f.Value.String()); err == nil && n > 0 {
+				limit = min(limit, n)
+			}
+		}
+	})
+	return limit
 }
 
 // parallelismLimitOrDefault uses the default capacity when no positive limit was supplied.
@@ -139,6 +151,16 @@ func applyRunCasesOptions(options []RunCasesOption) runCasesConfig {
 	return config
 }
 
+// WithErrorInspector supplies the invocation error classifier.
+func WithErrorInspector(inspector ErrorInspector) RunCasesOption {
+	return func(cfg *runCasesConfig) { cfg.inspector = inspector }
+}
+
+// WithCaseSkip asks a predicate whether to skip a case before its harness is made.
+func WithCaseSkip(predicate func(CaseInfo) (skip bool, reason string)) RunCasesOption {
+	return func(cfg *runCasesConfig) { cfg.skip = predicate }
+}
+
 // WithContinueOnFailure disables fail-fast and runs all cases to completion.
 func WithContinueOnFailure() RunCasesOption {
 	return func(config *runCasesConfig) {
@@ -147,15 +169,16 @@ func WithContinueOnFailure() RunCasesOption {
 }
 
 // WithParallelCases enables parallel running of cases.
-// The limit of parallel cases can be configured via WithParallelismLimit.
-// By default, the limit is DefaultParallelCasesLimit.
+// Each run defaults to DefaultParallelCasesLimit unless a local or shared limit is set.
+// An explicit go test -parallel caps either limit without enabling parallel mode itself.
 func WithParallelCases() RunCasesOption {
 	return func(config *runCasesConfig) {
 		config.parallel = true
 	}
 }
 
-// WithParallelismLimit sets the limit of parallel cases and enables parallel mode.
+// WithParallelismLimit enables parallel mode and sets a per-run limit capped by explicit -parallel.
+// Nonpositive values leave the configured limit unchanged.
 func WithParallelismLimit(limit int) RunCasesOption {
 	return func(config *runCasesConfig) {
 		config.parallel = true
@@ -167,7 +190,8 @@ func WithParallelismLimit(limit int) RunCasesOption {
 }
 
 // WithParallelismLimiter enables parallel execution with a shared case limit.
-// A nil limiter is ignored. A shared limiter takes precedence over WithParallelismLimit.
+// A nil limiter is ignored. A shared limiter takes precedence over WithParallelismLimit
+// in either order. An explicit -parallel caps the combined capacity, not each run separately.
 func WithParallelismLimiter(limiter *ParallelismLimiter) RunCasesOption {
 	return func(config *runCasesConfig) {
 		if limiter != nil {
@@ -178,23 +202,22 @@ func WithParallelismLimiter(limiter *ParallelismLimiter) RunCasesOption {
 }
 
 // RunCases executes a set of cases through a suite lifecycle (setup once / teardown once).
-func RunCases[SC any, C any, S comparable](
+func RunCases[SC any, C any](
 	t *testing.T,
-	cases []Case[C, S],
+	cases []Case[C],
 	lifecycle SuiteLifecycle[SC],
 	caseFactory SuiteCaseHarnessFactory[SC, C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
 	options ...RunCasesOption,
 ) {
 	config := applyRunCasesOptions(options)
+	inspector := config.inspector
 	err := withSuiteLifecycle(t, lifecycle, func(suiteContext SC) error {
 		harnessFactory := suiteHarnessFactory[SC, C]{
 			suiteContext: suiteContext,
 			caseFactory:  caseFactory,
 		}
 
-		return executeCases(t, cases, harnessFactory, inspector, statusCodec, config)
+		return executeCases(t, cases, harnessFactory, inspector, config)
 	})
 	if err != nil {
 		t.Fatalf("\n%s", err)
@@ -234,24 +257,23 @@ func withSuiteLifecycle[SC any](
 }
 
 // executeCases executes cases according to the fail-fast/continue settings.
-func executeCases[C any, S comparable](
+func executeCases[C any](
 	t *testing.T,
-	cases []Case[C, S],
-	harnessFactory HarnessFactory[C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
+	cases []Case[C],
+	harnessFactory harnessFactory[C],
+	inspector ErrorInspector,
 	config runCasesConfig,
 ) error {
 	cases = selectResponseDumpCase(cases, config.responseDumpCaseName)
 
 	if config.parallel {
-		return executeCasesInParallel(t, cases, harnessFactory, inspector, statusCodec, config)
+		return executeCasesInParallel(t, cases, harnessFactory, inspector, config)
 	}
 
-	runner := func(runContext context.Context, testCase Case[C, S]) error {
+	runner := func(runContext context.Context, testCase Case[C]) error {
 		var caseErr error
 		ok := t.Run(testCase.Name, func(t *testing.T) {
-			if err := runCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config); err != nil {
+			if err := runCase(runContext, t, testCase, harnessFactory, inspector, config); err != nil {
 				caseErr = err
 				t.Fail()
 			}
@@ -264,17 +286,17 @@ func executeCases[C any, S comparable](
 }
 
 // selectResponseDumpCase leaves only the case for which a response dump was requested.
-func selectResponseDumpCase[C any, S comparable](
-	cases []Case[C, S],
+func selectResponseDumpCase[C any](
+	cases []Case[C],
 	caseName string,
-) []Case[C, S] {
+) []Case[C] {
 	if caseName == "" {
 		return cases
 	}
 
 	for _, testCase := range cases {
 		if testCase.Name == caseName {
-			return []Case[C, S]{testCase}
+			return []Case[C]{testCase}
 		}
 	}
 
@@ -282,64 +304,63 @@ func selectResponseDumpCase[C any, S comparable](
 }
 
 // executeCasesInParallel runs cases in parallel and supports cancellation on first fail.
-func executeCasesInParallel[C any, S comparable](
+func executeCasesInParallel[C any](
 	t *testing.T,
-	cases []Case[C, S],
-	harnessFactory HarnessFactory[C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
+	cases []Case[C],
+	harnessFactory harnessFactory[C],
+	inspector ErrorInspector,
 	config runCasesConfig,
 ) error {
 	if config.failFast {
-		return executeCasesInParallelFailFast(t, cases, harnessFactory, inspector, statusCodec, config)
+		return executeCasesInParallelFailFast(t, cases, harnessFactory, inspector, config)
 	}
 
-	return executeCasesInParallelContinue(t, cases, harnessFactory, inspector, statusCodec, config)
+	return executeCasesInParallelContinue(t, cases, harnessFactory, inspector, config)
 }
 
 // executeCasesInParallelFailFast runs cases in parallel and returns the first error.
-func executeCasesInParallelFailFast[C any, S comparable](
+func executeCasesInParallelFailFast[C any](
 	t *testing.T,
-	cases []Case[C, S],
-	harnessFactory HarnessFactory[C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
+	cases []Case[C],
+	harnessFactory harnessFactory[C],
+	inspector ErrorInspector,
 	config runCasesConfig,
 ) error {
 	group, runContext := errgroup.WithContext(t.Context())
-	limiter := config.parallelismLimiter
+	var slots *semaphore.Weighted
 	var cancelRun context.CancelFunc
 	var cancelOnce sync.Once
-	if limiter == nil {
+	if config.parallelismLimiter == nil {
 		group.SetLimit(config.effectiveParallelismLimit())
 	} else {
+		slots = config.parallelismLimiter.slots()
 		runContext, cancelRun = context.WithCancel(t.Context())
 		defer cancelRun()
 	}
 
 	for _, testCase := range cases {
 		// Waiting on the shared limiter must stop if this group fails.
-		if limiter != nil {
-			if err := limiter.slots.Acquire(runContext, 1); err != nil {
+		if slots != nil {
+			if err := slots.Acquire(runContext, 1); err != nil {
 				break
 			}
 			if runContext.Err() != nil {
-				limiter.slots.Release(1)
+				slots.Release(1)
 				break
 			}
 		}
 
 		group.Go(func() error {
-			if limiter != nil {
-				defer limiter.slots.Release(1)
+			if slots != nil {
+				defer slots.Release(1)
 			}
-			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config)
+			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, config)
 			if errors.Is(caseErr, context.Canceled) && runContext.Err() != nil {
 				caseErr = nil
 			}
 
 			err := buildCaseExecutionError(testCase.Name, ok, caseErr)
-			if limiter == nil || err == nil {
+			if slots == nil || err == nil {
 				return err
 			}
 
@@ -357,18 +378,17 @@ func executeCasesInParallelFailFast[C any, S comparable](
 }
 
 // executeCasesInParallelContinue runs all cases in parallel and returns an aggregated error.
-func executeCasesInParallelContinue[C any, S comparable](
+func executeCasesInParallelContinue[C any](
 	t *testing.T,
-	cases []Case[C, S],
-	harnessFactory HarnessFactory[C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
+	cases []Case[C],
+	harnessFactory harnessFactory[C],
+	inspector ErrorInspector,
 	config runCasesConfig,
 ) error {
 	runContext := t.Context()
 	var slots *semaphore.Weighted
 	if config.parallelismLimiter != nil {
-		slots = config.parallelismLimiter.slots
+		slots = config.parallelismLimiter.slots()
 	} else {
 		slots = semaphore.NewWeighted(int64(config.effectiveParallelismLimit()))
 	}
@@ -392,7 +412,7 @@ func executeCasesInParallelContinue[C any, S comparable](
 		waitGroup.Go(func() {
 			defer slots.Release(1)
 
-			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config)
+			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, config)
 			if err := buildCaseExecutionError(testCase.Name, ok, caseErr); err != nil {
 				appendExecutionError(err)
 			}
@@ -413,13 +433,12 @@ func executeCasesInParallelContinue[C any, S comparable](
 }
 
 // runParallelCase runs the case in subtest and returns a business error along with the result t.Run.
-func runParallelCase[C any, S comparable](
+func runParallelCase[C any](
 	runContext context.Context,
 	t *testing.T,
-	testCase Case[C, S],
-	harnessFactory HarnessFactory[C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
+	testCase Case[C],
+	harnessFactory harnessFactory[C],
+	inspector ErrorInspector,
 	config runCasesConfig,
 ) (ok bool, caseErr error) {
 	ok = t.Run(testCase.Name, func(t *testing.T) {
@@ -427,7 +446,7 @@ func runParallelCase[C any, S comparable](
 		if config.failFast && config.parallelismLimiter != nil && runContext.Err() != nil {
 			return
 		}
-		caseErr = runCase(runContext, t, testCase, harnessFactory, inspector, statusCodec, config)
+		caseErr = runCase(runContext, t, testCase, harnessFactory, inspector, config)
 	})
 
 	return ok, caseErr
@@ -446,10 +465,10 @@ func buildCaseExecutionError(caseName string, ok bool, caseErr error) error {
 }
 
 // executeCasesWithRunner controls fail-fast and aggregation of case execution errors.
-func executeCasesWithRunner[C any, S comparable](
+func executeCasesWithRunner[C any](
 	runContext context.Context,
-	cases []Case[C, S],
-	runner func(runContext context.Context, testCase Case[C, S]) error,
+	cases []Case[C],
+	runner func(runContext context.Context, testCase Case[C]) error,
 	config runCasesConfig,
 ) error {
 	executionErrors := make([]error, 0, len(cases))
@@ -472,973 +491,153 @@ func executeCasesWithRunner[C any, S comparable](
 	return errors.Join(executionErrors...)
 }
 
-// runCase executes one case and returns an error if expectations are not met.
-func runCase[C any, S comparable](
+// runCase executes one case, keeping invocation failures separate from fatal
+// framework, expectation, retry, and cleanup failures.
+func runCase[C any](
 	runContext context.Context,
 	t *testing.T,
-	testCase Case[C, S],
-	harnessFactory HarnessFactory[C],
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
+	testCase Case[C],
+	harnessFactory harnessFactory[C],
+	inspector ErrorInspector,
 	config runCasesConfig,
 ) error {
 	t.Helper()
-
+	if config.skip != nil {
+		info := CaseInfo{Name: testCase.Name, SourcePath: testCase.SourcePath,
+			Description: testCase.Description, Labels: slices.Clone(testCase.Labels)}
+		if skip, reason := config.skip(info); skip {
+			t.Skip(reason)
+		}
+	}
+	if inspector == nil {
+		inspector = AlwaysOKStatus()
+	}
 	harness := harnessFactory.New(t)
-
-	stepOutputs := make(map[string]any, len(testCase.Steps))
-	stepsByID := make(map[string]Step[C], len(testCase.Steps))
-	lastActionStepID := ""
-	var executionErr error
-
+	outputs := make(map[string]any, len(testCase.Steps))
+	var stopped *stepFailure
+	var cleanupErrors []error
 	for _, step := range testCase.Steps {
-		stepsByID[step.ID] = step
-
-		if executionErr != nil && step.Kind != StepKindCleanup {
+		if step.Kind != StepKindCleanup && (stopped != nil || len(cleanupErrors) > 0) {
 			continue
 		}
-
-		resolvedRequest, requestErr := resolveStepRequest(step, stepOutputs)
-		if requestErr != nil {
-			stepErr := stepExecutionError(step, fmt.Errorf("resolve request: %w", requestErr))
+		outcome := executeCaseStep(runContext, harness, step, outputs, inspector)
+		if outcome.failure != nil {
 			if step.Kind == StepKindCleanup {
-				executionErr = errors.Join(executionErr, stepErr)
-				continue
+				cleanupErrors = append(cleanupErrors, stepExecutionError(step, outcome.failure.err))
+			} else {
+				stopped = &stepFailure{kind: outcome.failure.kind, err: stepExecutionError(step, outcome.failure.err),
+					invokeErr: outcome.failure.invokeErr}
 			}
-			executionErr = stepErr
 			continue
 		}
-
-		stepWithResolvedRequest := step
-		stepWithResolvedRequest.Request = resolvedRequest
-
-		stepOutput, stepErr := executeCaseStep(runContext, harness, stepWithResolvedRequest)
-		if stepErr != nil {
-			if step.Kind == StepKindCleanup {
-				executionErr = errors.Join(executionErr, stepErr)
-				continue
-			}
-
-			executionErr = stepErr
-			continue
-		}
-
-		stepOutputs[step.ID] = stepOutput
-		if step.Kind == StepKindAction {
-			lastActionStepID = step.ID
+		if outcome.produced {
+			outputs[step.ID] = outcome.output
 		}
 	}
-
-	return assertCaseResult(
-		testCase,
-		executionErr,
-		stepOutputs,
-		stepsByID,
-		lastActionStepID,
-		inspector,
-		statusCodec,
-		config,
-	)
+	// Join only diagnostics, never the input to an error inspector.
+	if len(cleanupErrors) > 0 {
+		if stopped != nil {
+			cleanupErrors = append([]error{stopped.err}, cleanupErrors...)
+		}
+		return fmt.Errorf("%q: cleanup failed: %w", testCase.SourcePath, errors.Join(cleanupErrors...))
+	}
+	return assertCaseResult(testCase, stopped, outputs, inspector, config.responseDumpCaseName != "")
 }
 
-// executeCaseStep executes one step of the case and returns its output.
-func executeCaseStep[C any](runContext context.Context, harness C, step Step[C]) (any, error) {
-	if step.Handler == nil {
-		return nil, stepExecutionError(step, errors.New("handler is nil"))
+// assertCaseResult enforces provenance before considering the case-level assertions.
+func assertCaseResult[C any](testCase Case[C], failure *stepFailure, outputs map[string]any,
+	inspector ErrorInspector, dump bool,
+) error {
+	if failure != nil && failure.kind != failureInvocation {
+		return fmt.Errorf("%q: %w", testCase.SourcePath, failure.err)
 	}
-
-	if step.Kind == StepKindAwait {
-		return executeAwaitStep(runContext, harness, step)
+	assertion := testCase.Assert
+	if assertion.Code != testCase.SuccessCode {
+		var invokeErr error
+		if failure != nil {
+			invokeErr = failure.invokeErr
+		}
+		want := errorExpectation{code: assertion.Code, messageContains: assertion.MessageContains}
+		if err := want.match(inspector, invokeErr); err != nil {
+			return fmt.Errorf("%q: %w", testCase.SourcePath, err)
+		}
+	} else if failure != nil {
+		return fmt.Errorf("%q: unexpected error: %w", testCase.SourcePath, failure.err)
 	}
+	if dump {
+		return dumpCaseResponse(testCase, outputs)
+	}
+	if assertion.Code != testCase.SuccessCode || (assertion.Response == nil && assertion.ResponseMode == "") {
+		return nil
+	}
+	return assertCaseResponse(testCase, outputs)
+}
 
-	stepOutput, err := step.Handler.Invoke(runContext, harness, step.Request)
+// assertCaseResponse applies the same response pipeline used by step expectations.
+func assertCaseResponse[C any](testCase Case[C], outputs map[string]any) error {
+	assertion := testCase.Assert
+	mode, err := parseResponseMode(assertion.ResponseMode)
 	if err != nil {
-		return nil, stepExecutionError(step, err)
+		return fmt.Errorf("%q: field assert.response_mode: %w", testCase.SourcePath, err)
 	}
-
-	return stepOutput, nil
-}
-
-// executeAwaitStep executes an await step with a retry policy.
-func executeAwaitStep[C any](runContext context.Context, harness C, step Step[C]) (any, error) {
-	if step.Retry == nil {
-		return nil, stepExecutionError(step, errors.New("retry policy is required for await step"))
-	}
-
-	retryPolicy := *step.Retry
-	if retryPolicy.MaxAttempts <= 0 {
-		return nil, buildAwaitRetryError(step, retryPolicy, 0, nil, nil, errors.New("max attempts reached"))
-	}
-
-	awaitContext, cancelAwait := context.WithTimeout(
-		runContext,
-		time.Duration(retryPolicy.TimeoutMS)*time.Millisecond,
-	)
-	defer cancelAwait()
-
-	var (
-		lastObservedOutput any
-		lastObservedErr    error
-		attemptsMade       int
-	)
-
-	operation := func() (any, error) {
-		attemptsMade++
-		stepOutput, invokeErr := step.Handler.Invoke(awaitContext, harness, step.Request)
-		if invokeErr == nil {
-			return stepOutput, nil
-		}
-
-		lastObservedOutput = stepOutput
-		lastObservedErr = invokeErr
-		if attemptsMade >= retryPolicy.MaxAttempts {
-			return stepOutput, backoff.Permanent(invokeErr)
-		}
-
-		return stepOutput, invokeErr
-	}
-
-	retryBackoff := backoff.NewConstantBackOff(time.Duration(retryPolicy.IntervalMS) * time.Millisecond)
-	result, retryErr := backoff.Retry(
-		awaitContext,
-		operation,
-		backoff.WithBackOff(retryBackoff),
-	)
-	if retryErr == nil {
-		return result, nil
-	}
-
-	if awaitContext.Err() != nil && attemptsMade < retryPolicy.MaxAttempts {
-		finalOutput, finalErr := step.Handler.Invoke(awaitContext, harness, step.Request)
-		attemptsMade++
-		if finalErr == nil {
-			return finalOutput, nil
-		}
-
-		if finalOutput != nil {
-			lastObservedOutput = finalOutput
-		}
-		lastObservedErr = finalErr
-
-		return nil, buildAwaitRetryError(
-			step,
-			retryPolicy,
-			attemptsMade,
-			lastObservedOutput,
-			lastObservedErr,
-			awaitContext.Err(),
-		)
-	}
-
-	finalCause := awaitContext.Err()
-	if finalCause == nil {
-		finalCause = errors.New("max attempts reached")
-	}
-
-	return nil, buildAwaitRetryError(
-		step,
-		retryPolicy,
-		attemptsMade,
-		lastObservedOutput,
-		lastObservedErr,
-		finalCause,
-	)
-}
-
-// stepExecutionError adds the step execution context to the error.
-func stepExecutionError[C any](step Step[C], cause error) error {
-	return fmt.Errorf("step.id=%s kind=%s handler=%s: %w", step.ID, step.Kind, step.HandlerName, cause)
-}
-
-// buildAwaitRetryError generates an await step retry policy exhaustion error.
-func buildAwaitRetryError[C any](
-	step Step[C],
-	retryPolicy AwaitRetry,
-	attemptsMade int,
-	lastObservedOutput any,
-	lastObservedErr error,
-	cause error,
-) error {
-	details := fmt.Sprintf(
-		"await retry exhausted: policy={timeout_ms=%d interval_ms=%d max_attempts=%d} attempts=%d",
-		retryPolicy.TimeoutMS,
-		retryPolicy.IntervalMS,
-		retryPolicy.MaxAttempts,
-		attemptsMade,
-	)
-	if cause != nil {
-		details = fmt.Sprintf("%s cause=%v", details, cause)
-	}
-	if lastObservedErr != nil {
-		details = fmt.Sprintf("%s last_error=%v", details, lastObservedErr)
-	}
-	if lastObservedOutput != nil {
-		details = fmt.Sprintf("%s last_response=%v", details, lastObservedOutput)
-	}
-
-	wrappedErr := cause
-	if lastObservedErr != nil {
-		wrappedErr = lastObservedErr
-	}
-	if wrappedErr == nil {
-		wrappedErr = errors.New("await retry exhausted")
-	}
-
-	return fmt.Errorf("step.id=%s kind=%s handler=%s: %s: %w", step.ID, step.Kind, step.HandlerName, details, wrappedErr)
-}
-
-// assertCaseResult checks the result of case execution according to the assert block.
-func assertCaseResult[C any, S comparable](
-	testCase Case[C, S],
-	executionErr error,
-	stepOutputs map[string]any,
-	stepsByID map[string]Step[C],
-	lastActionStepID string,
-	inspector ErrorInspector[S],
-	statusCodec StatusCodec[S],
-	config runCasesConfig,
-) error {
-	if testCase.Assert.Code != statusCodec.Success() {
-		return assertExpectedErrorResult(testCase.SourcePath, testCase.Assert, executionErr, inspector)
-	}
-
-	if executionErr != nil {
-		return fmt.Errorf("%q: unexpected error: %w", testCase.SourcePath, executionErr)
-	}
-	return assertSuccessfulCaseResult(
-		testCase,
-		stepOutputs,
-		stepsByID,
-		lastActionStepID,
-		config,
-	)
-}
-
-// assertSuccessfulCaseResult checks the successful result of case execution.
-func assertSuccessfulCaseResult[C any, S comparable](
-	testCase Case[C, S],
-	stepOutputs map[string]any,
-	stepsByID map[string]Step[C],
-	lastActionStepID string,
-	config runCasesConfig,
-) error {
-	if testCase.Assert.Response == nil && testCase.Assert.ResponseMode != ResponseModePartial {
-		return fmt.Errorf("%q: expected response is nil", testCase.SourcePath)
-	}
-
-	targetStepID := strings.TrimSpace(testCase.Assert.ResponseFromStep)
-	if targetStepID == "" {
-		targetStepID = lastActionStepID
-	}
-	targetStep, actualResponse, err := assertTargetResponse(
-		testCase.SourcePath,
-		targetStepID,
-		stepsByID,
-		stepOutputs,
-	)
+	target, actual, err := caseResponseTarget(testCase, outputs, false)
 	if err != nil {
 		return err
 	}
-
-	actualNormalized, err := targetStep.Handler.NormalizeResponse(actualResponse)
-	if err != nil {
-		return fmt.Errorf("%q: normalize actual response: %w", testCase.SourcePath, err)
-	}
-	if config.responseDumpCaseName != "" {
-		return responseDumpError(actualNormalized)
-	}
-
-	matchErr := assertSuccessfulResponseMatch(testCase, targetStep, actualNormalized)
-	if matchErr != nil {
-		return matchErr
-	}
-
-	return assertSuccessMessageContains(testCase.SourcePath, testCase.Assert, actualNormalized)
-}
-
-// assertTargetResponse returns the assert target handler and the response of the selected step.
-func assertTargetResponse[C any](
-	sourcePath string,
-	targetStepID string,
-	stepsByID map[string]Step[C],
-	stepOutputs map[string]any,
-) (Step[C], any, error) {
-	if targetStepID == "" {
-		return Step[C]{}, nil, fmt.Errorf("%q: assert target step is not available", sourcePath)
-	}
-
-	targetStep, exists := stepsByID[targetStepID]
-	if !exists {
-		return Step[C]{}, nil, fmt.Errorf("%q: assert target step %q is not found", sourcePath, targetStepID)
-	}
-	if targetStep.Handler == nil {
-		return Step[C]{}, nil, fmt.Errorf("%q: assert target step %q has nil handler", sourcePath, targetStepID)
-	}
-
-	actualResponse, exists := stepOutputs[targetStepID]
-	if !exists {
-		return Step[C]{}, nil, fmt.Errorf("%q: response from step %q is not available", sourcePath, targetStepID)
-	}
-
-	return targetStep, actualResponse, nil
-}
-
-// assertSuccessfulResponseMatch compares a successful response according to assert.response_mode.
-func assertSuccessfulResponseMatch[C any, S comparable](
-	testCase Case[C, S],
-	targetStep Step[C],
-	actualNormalized any,
-) error {
-	switch testCase.Assert.ResponseMode {
-	case "", ResponseModeExact:
-		if responseTemplateContainsSpecialMatcher(testCase.Assert.Response) {
-			return assertExactResponseWithMatchers(
-				testCase.SourcePath,
-				targetStep.Handler,
-				testCase.Assert.Response,
-				actualNormalized,
-			)
-		}
-		expectedNormalized, normalizeErr := targetStep.Handler.NormalizeResponse(testCase.Assert.Response)
-		if normalizeErr != nil {
-			return fmt.Errorf("%q: normalize expected response: %w", testCase.SourcePath, normalizeErr)
-		}
-		return assertNormalizedResponseMatch(testCase.SourcePath, expectedNormalized, actualNormalized)
-	case ResponseModePartial:
-		return assertPartialResponseMatch(testCase.SourcePath, testCase.Assert.Response, actualNormalized)
-	default:
-		return fmt.Errorf(
-			"%q: field assert.response_mode: unsupported value %q",
-			testCase.SourcePath,
-			testCase.Assert.ResponseMode,
-		)
-	}
-}
-
-// assertSuccessMessageContains tests a substring in a successful normalized response.
-func assertSuccessMessageContains[S comparable](sourcePath string, assert Assert[S], actualNormalized any) error {
-	if assert.MessageContains == "" {
-		return nil
-	}
-	actualResponseText := fmt.Sprintf("%v", actualNormalized)
-	if !strings.Contains(actualResponseText, assert.MessageContains) {
-		return fmt.Errorf(
-			"%q: expected successful response to contain %q",
-			sourcePath,
-			assert.MessageContains,
-		)
-	}
-	return nil
-}
-
-// assertNormalizedResponseMatch tests the equality of normalized responses.
-func assertNormalizedResponseMatch(sourcePath string, expectedNormalized, actualNormalized any) error {
-	responsesEqual, responseDiff, err := compareNormalizedResponses(expectedNormalized, actualNormalized)
-	if err != nil {
-		return fmt.Errorf("%q: response comparison failed: %w", sourcePath, err)
-	}
-	if !responsesEqual {
-		return responseMismatchError(sourcePath, responseDiff)
-	}
-	return nil
-}
-
-// assertExactResponseWithMatchers turns matched expected fields into actual values before exact comparison.
-func assertExactResponseWithMatchers[C any](
-	sourcePath string,
-	handler Handler[C],
-	expectedTemplate any,
-	actualNormalized any,
-) error {
-	actualTemplateView, viewErr := responseTemplateActualView(actualNormalized)
-	if viewErr != nil {
-		return fmt.Errorf("%q: prepare actual response view for response matchers: %w", sourcePath, viewErr)
-	}
-	materializedExpected, materializeErr := materializeExpectedMatchers("$", expectedTemplate, actualTemplateView)
-	if materializeErr != nil {
-		return fmt.Errorf("%q: response comparison failed: %w", sourcePath, materializeErr)
-	}
-
-	rawExpected, marshalErr := json.Marshal(materializedExpected)
-	if marshalErr != nil {
-		return fmt.Errorf("%q: encode expected response with response matchers: %w", sourcePath, marshalErr)
-	}
-
-	expectedResponse, decodeErr := handler.DecodeExpectedResponse(rawExpected)
-	if decodeErr != nil {
-		return fmt.Errorf("%q: decode expected response with response matchers: %w", sourcePath, decodeErr)
-	}
-	expectedNormalized, normalizeErr := handler.NormalizeResponse(expectedResponse)
-	if normalizeErr != nil {
-		return fmt.Errorf("%q: normalize expected response with response matchers: %w", sourcePath, normalizeErr)
-	}
-
-	return assertNormalizedResponseMatch(sourcePath, expectedNormalized, actualNormalized)
-}
-
-// assertPartialResponseMatch checks for the presence of expected fields in the normalized response.
-func assertPartialResponseMatch(sourcePath string, expectedPartial, actualNormalized any) error {
-	actualTemplateView, viewErr := responseTemplateActualView(actualNormalized)
-	if viewErr != nil {
-		return fmt.Errorf("%q: prepare actual response view for partial comparison: %w", sourcePath, viewErr)
-	}
-	if err := comparePartialResponseValue("$", expectedPartial, actualTemplateView); err != nil {
-		return fmt.Errorf("%q: response partial mismatch: %w", sourcePath, err)
-	}
-	return nil
-}
-
-// comparePartialResponseValue recursively compares JSON-like response values ​​in `partial` mode.
-func comparePartialResponseValue(path string, expected, actual any) error {
-	if matcher, ok := responseValueMatcherFromValue(expected); ok {
-		switch matcher.key {
-		case partialResponseAbsentMatcherKey:
-			return fmt.Errorf("%s: absence marker can be used only as an object field value", path)
-		case responsePresentMatcherKey:
-			return fmt.Errorf("%s: presence marker can be used only as an object field value", path)
-		default:
-			return matchResponseValueMatcher(path, matcher, actual)
-		}
-	}
-
-	switch expectedValue := expected.(type) {
-	case map[string]any:
-		return comparePartialResponseObject(path, expectedValue, actual)
-	case []any:
-		return comparePartialResponseArray(path, expectedValue, actual)
-	default:
-		if !reflect.DeepEqual(expected, actual) {
-			return fmt.Errorf("%s: value mismatch: expected %v (%T), actual %v (%T)", path, expected, expected, actual, actual)
-		}
-		return nil
-	}
-}
-
-// comparePartialResponseObject compares expected object fields and allows absence markers as field values.
-func comparePartialResponseObject(path string, expected map[string]any, actual any) error {
-	actualValue, ok := actual.(map[string]any)
+	expect, ok := assertion.Response.(*responseExpectation)
 	if !ok {
-		return fmt.Errorf("%s: type mismatch: expected object %v, actual %v (%T)", path, expected, actual, actual)
-	}
-	for key, nestedExpected := range expected {
-		nestedPath := partialResponsePath(path, key)
-		nestedActual, exists := actualValue[key]
-		if err := comparePartialResponseObjectField(nestedPath, nestedExpected, nestedActual, exists); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// comparePartialResponseObjectField applies field-level partial comparison rules.
-func comparePartialResponseObjectField(path string, expected, actual any, exists bool) error {
-	matcher, matched := responseValueMatcherFromValue(expected)
-	if matched {
-		return comparePartialResponseMatcherField(path, matcher, expected, actual, exists)
-	}
-	if !exists {
-		return missingResponseFieldError(path, expected)
-	}
-	return comparePartialResponseValue(path, expected, actual)
-}
-
-// comparePartialResponseMatcherField applies matcher rules that depend on object field existence.
-func comparePartialResponseMatcherField(
-	path string,
-	matcher responseValueMatcher,
-	expected any,
-	actual any,
-	exists bool,
-) error {
-	switch matcher.key {
-	case partialResponseAbsentMatcherKey:
-		if err := validateBooleanMatcherArgument(path, matcher); err != nil {
-			return err
-		}
-		if exists {
-			return fmt.Errorf("%s: field must be absent: found %v (%T)", path, actual, actual)
-		}
-		return nil
-	case responsePresentMatcherKey:
-		if err := validateBooleanMatcherArgument(path, matcher); err != nil {
-			return err
-		}
-		if !exists {
-			return fmt.Errorf("%s: field must be present", path)
-		}
-		return nil
-	default:
-		if !exists {
-			return missingResponseFieldError(path, expected)
-		}
-		return matchResponseValueMatcher(path, matcher, actual)
-	}
-}
-
-// missingResponseFieldError reports a required field that is absent from the normalized response.
-func missingResponseFieldError(path string, expected any) error {
-	return fmt.Errorf(
-		"%s: missing field: expected %v (%T), actual <missing>",
-		path,
-		expected,
-		expected,
-	)
-}
-
-// comparePartialResponseArray compares arrays by length, order, and nested values.
-func comparePartialResponseArray(path string, expected []any, actual any) error {
-	actualValue, ok := actual.([]any)
-	if !ok {
-		return fmt.Errorf("%s: type mismatch: expected array %v, actual %v (%T)", path, expected, actual, actual)
-	}
-	if len(expected) != len(actualValue) {
-		return fmt.Errorf("%s: array length mismatch: expected %d, actual %d", path, len(expected), len(actualValue))
-	}
-	for index, nestedExpected := range expected {
-		nestedPath := fmt.Sprintf("%s[%d]", path, index)
-		if err := comparePartialResponseValue(nestedPath, nestedExpected, actualValue[index]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// responseValueMatcher stores one explicit matcher requested by the expected response.
-type responseValueMatcher struct {
-	// key selects the semantic comparison algorithm for one expected value.
-	key string
-	// argument stores the matcher parameter from the JSONC fixture.
-	argument any
-}
-
-// responseValueMatcherFromObject detects matcher objects without treating normal objects as matchers.
-func responseValueMatcherFromObject(expected map[string]any) (responseValueMatcher, bool) {
-	if len(expected) != 1 {
-		return responseValueMatcher{}, false
-	}
-	for key, argument := range expected {
-		switch key {
-		case partialResponseAbsentMatcherKey,
-			responsePresentMatcherKey,
-			responseSameInstantMatcherKey,
-			responseRFC3339MatcherKey,
-			responseMatchesMatcherKey,
-			responseNotEmptyMatcherKey:
-			return responseValueMatcher{key: key, argument: argument}, true
-		default:
-			return responseValueMatcher{}, false
-		}
-	}
-	return responseValueMatcher{}, false
-}
-
-// responseValueMatcherFromValue detects object matchers without treating normal objects as matchers.
-func responseValueMatcherFromValue(expected any) (responseValueMatcher, bool) {
-	expectedObject, ok := expected.(map[string]any)
-	if !ok {
-		return responseValueMatcher{}, false
-	}
-	return responseValueMatcherFromObject(expectedObject)
-}
-
-// matchResponseValueMatcher applies one semantic matcher to the normalized actual value.
-func matchResponseValueMatcher(path string, matcher responseValueMatcher, actual any) error {
-	switch matcher.key {
-	case responseSameInstantMatcherKey:
-		return matchSameInstantResponseValue(path, matcher.argument, actual)
-	case responseRFC3339MatcherKey:
-		return matchRFC3339ResponseValue(path, matcher, actual)
-	case responseMatchesMatcherKey:
-		return matchRegexResponseValue(path, matcher.argument, actual)
-	case responseNotEmptyMatcherKey:
-		return matchNotEmptyResponseValue(path, matcher, actual)
-	case partialResponseAbsentMatcherKey:
-		return fmt.Errorf("%s: absence marker can be used only as an object field value", path)
-	case responsePresentMatcherKey:
-		return fmt.Errorf("%s: presence marker can be used only as an object field value", path)
-	default:
-		return fmt.Errorf("%s: unsupported response matcher %q", path, matcher.key)
-	}
-}
-
-// validateBooleanMatcherArgument rejects misspelled boolean marker arguments.
-func validateBooleanMatcherArgument(path string, matcher responseValueMatcher) error {
-	argument, ok := matcher.argument.(bool)
-	if !ok || !argument {
-		return fmt.Errorf(
-			"%s: %s expects true argument, got %v (%T)",
-			path,
-			matcher.key,
-			matcher.argument,
-			matcher.argument,
-		)
-	}
-	return nil
-}
-
-// matchSameInstantResponseValue compares RFC3339 strings by time instant instead of byte equality.
-func matchSameInstantResponseValue(path string, expectedArgument, actual any) error {
-	expectedString, ok := expectedArgument.(string)
-	if !ok {
-		return fmt.Errorf(
-			"%s: %s expects string argument, got %v (%T)",
-			path,
-			responseSameInstantMatcherKey,
-			expectedArgument,
-			expectedArgument,
-		)
-	}
-	expectedInstant, err := time.Parse(time.RFC3339Nano, expectedString)
-	if err != nil {
-		return fmt.Errorf(
-			"%s: %s expects RFC3339 timestamp argument %q: %w",
-			path,
-			responseSameInstantMatcherKey,
-			expectedString,
-			err,
-		)
-	}
-
-	actualString, ok := actual.(string)
-	if !ok {
-		return fmt.Errorf(
-			"%s: %s expects actual RFC3339 string, got %v (%T)",
-			path,
-			responseSameInstantMatcherKey,
-			actual,
-			actual,
-		)
-	}
-	actualInstant, err := time.Parse(time.RFC3339Nano, actualString)
-	if err != nil {
-		return fmt.Errorf(
-			"%s: %s expects actual RFC3339 timestamp %q: %w",
-			path,
-			responseSameInstantMatcherKey,
-			actualString,
-			err,
-		)
-	}
-	if !expectedInstant.Equal(actualInstant) {
-		return fmt.Errorf(
-			"%s: %s mismatch: expected %q, actual %q",
-			path,
-			responseSameInstantMatcherKey,
-			expectedString,
-			actualString,
-		)
-	}
-	return nil
-}
-
-// matchRFC3339ResponseValue validates a date-time string when the concrete instant is intentionally dynamic.
-func matchRFC3339ResponseValue(path string, matcher responseValueMatcher, actual any) error {
-	if err := validateBooleanMatcherArgument(path, matcher); err != nil {
-		return err
-	}
-
-	actualString, ok := actual.(string)
-	if !ok {
-		return fmt.Errorf(
-			"%s: %s expects actual RFC3339 string, got %v (%T)",
-			path,
-			responseRFC3339MatcherKey,
-			actual,
-			actual,
-		)
-	}
-	if _, err := time.Parse(time.RFC3339Nano, actualString); err != nil {
-		return fmt.Errorf(
-			"%s: %s expects actual RFC3339 timestamp %q: %w",
-			path,
-			responseRFC3339MatcherKey,
-			actualString,
-			err,
-		)
-	}
-	return nil
-}
-
-// matchRegexResponseValue compares a string field against a regular expression from the fixture.
-func matchRegexResponseValue(path string, expectedArgument, actual any) error {
-	pattern, ok := expectedArgument.(string)
-	if !ok {
-		return fmt.Errorf(
-			"%s: %s expects string argument, got %v (%T)",
-			path,
-			responseMatchesMatcherKey,
-			expectedArgument,
-			expectedArgument,
-		)
-	}
-	compiledPattern, err := regexp.Compile(pattern)
-	if err != nil {
-		return fmt.Errorf("%s: %s expects valid regular expression %q: %w", path, responseMatchesMatcherKey, pattern, err)
-	}
-
-	actualString, ok := actual.(string)
-	if !ok {
-		return fmt.Errorf("%s: %s expects actual string, got %v (%T)", path, responseMatchesMatcherKey, actual, actual)
-	}
-	if !compiledPattern.MatchString(actualString) {
-		return fmt.Errorf(
-			"%s: %s mismatch: pattern %q does not match %q",
-			path,
-			responseMatchesMatcherKey,
-			pattern,
-			actualString,
-		)
-	}
-	return nil
-}
-
-// matchNotEmptyResponseValue checks length-bearing JSON values without trimming string content.
-func matchNotEmptyResponseValue(path string, matcher responseValueMatcher, actual any) error {
-	if err := validateBooleanMatcherArgument(path, matcher); err != nil {
-		return err
-	}
-
-	switch actualValue := actual.(type) {
-	case string:
-		if actualValue != "" {
-			return nil
-		}
-	case []any:
-		if len(actualValue) > 0 {
-			return nil
-		}
-	case map[string]any:
-		if len(actualValue) > 0 {
-			return nil
-		}
-	default:
-		return fmt.Errorf(
-			"%s: %s expects actual string, array, or object, got %v (%T)",
-			path,
-			responseNotEmptyMatcherKey,
-			actual,
-			actual,
-		)
-	}
-
-	return fmt.Errorf("%s: %s mismatch: value is empty", path, responseNotEmptyMatcherKey)
-}
-
-// responseTemplateContainsSpecialMatcher reports whether an expected response needs runtime matching before decoding.
-func responseTemplateContainsSpecialMatcher(expected any) bool {
-	if _, ok := responseValueMatcherFromValue(expected); ok {
-		return true
-	}
-
-	switch expectedValue := expected.(type) {
-	case map[string]any:
-		if _, ok := responseValueMatcherFromObject(expectedValue); ok {
-			return true
-		}
-		for _, nestedExpected := range expectedValue {
-			if responseTemplateContainsSpecialMatcher(nestedExpected) {
-				return true
-			}
-		}
-	case []any:
-		if slices.ContainsFunc(expectedValue, responseTemplateContainsSpecialMatcher) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// responseTemplateActualView converts normalized responses into JSON-like values for assertion templates.
-func responseTemplateActualView(actualNormalized any) (any, error) {
-	rawActual, marshalErr := json.Marshal(actualNormalized)
-	if marshalErr != nil {
-		return nil, marshalErr
-	}
-
-	actualView, decodeErr := DecodeExpectedJSON(rawActual)
-	if decodeErr != nil {
-		return nil, decodeErr
-	}
-	return actualView, nil
-}
-
-// materializeExpectedMatchers replaces matcher objects with values from the normalized response.
-func materializeExpectedMatchers(path string, expected, actual any) (any, error) {
-	if matcher, ok := responseValueMatcherFromValue(expected); ok {
-		switch matcher.key {
-		case responsePresentMatcherKey:
-			return nil, fmt.Errorf("%s: presence marker can be used only as an object field value", path)
-		case partialResponseAbsentMatcherKey:
-			return nil, fmt.Errorf("%s: absence marker is supported only in partial response mode", path)
-		default:
-			if err := matchResponseValueMatcher(path, matcher, actual); err != nil {
-				return nil, err
-			}
-			return actual, nil
-		}
-	}
-
-	switch expectedValue := expected.(type) {
-	case map[string]any:
-		return materializeExpectedMatchersInObject(path, expectedValue, actual)
-	case []any:
-		return materializeExpectedMatchersInArray(path, expectedValue, actual)
-	default:
-		return expected, nil
-	}
-}
-
-// materializeExpectedMatchersInObject replaces field matchers while preserving non-matcher expected fields.
-func materializeExpectedMatchersInObject(path string, expected map[string]any, actual any) (map[string]any, error) {
-	actualValue, ok := actual.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%s: type mismatch: expected object %v, actual %v (%T)", path, expected, actual, actual)
-	}
-
-	materialized := make(map[string]any, len(expected))
-	for key, nestedExpected := range expected {
-		nestedPath := partialResponsePath(path, key)
-		nestedActual, exists := actualValue[key]
-		nestedMaterialized, err := materializeExpectedMatchersInObjectField(
-			nestedPath,
-			nestedExpected,
-			nestedActual,
-			exists,
-		)
+		expect, err = constructResponseExpectation(assertion.Response, mode)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		materialized[key] = nestedMaterialized
 	}
-	return materialized, nil
+	if failure := evaluateResponse(*expect, mode, target.Handler, actual, outputs); failure != nil {
+		return fmt.Errorf("%q: %w", testCase.SourcePath, failure.err)
+	}
+	if assertion.MessageContains != "" && !strings.Contains(fmt.Sprint(actual), assertion.MessageContains) {
+		return fmt.Errorf("%q: expected successful response to contain %q", testCase.SourcePath, assertion.MessageContains)
+	}
+	return nil
 }
 
-// materializeExpectedMatchersInObjectField applies exact-mode matcher rules to one object field.
-func materializeExpectedMatchersInObjectField(path string, expected, actual any, exists bool) (any, error) {
-	matcher, matched := responseValueMatcherFromValue(expected)
-	if matched {
-		return materializeMatcherObjectField(path, matcher, expected, actual, exists)
-	}
-	if !responseTemplateContainsSpecialMatcher(expected) {
-		return expected, nil
-	}
-	if !exists {
-		return nil, missingResponseFieldError(path, expected)
-	}
-	return materializeExpectedMatchers(path, expected, actual)
-}
-
-// materializeMatcherObjectField turns matched expected fields into actual values for later exact comparison.
-func materializeMatcherObjectField(
-	path string,
-	matcher responseValueMatcher,
-	expected any,
-	actual any,
-	exists bool,
-) (any, error) {
-	switch matcher.key {
-	case responsePresentMatcherKey:
-		if err := validateBooleanMatcherArgument(path, matcher); err != nil {
-			return nil, err
-		}
-		if !exists {
-			return nil, fmt.Errorf("%s: field must be present", path)
-		}
-		return actual, nil
-	case partialResponseAbsentMatcherKey:
-		return nil, fmt.Errorf("%s: absence marker is supported only in partial response mode", path)
-	default:
-		if !exists {
-			return nil, missingResponseFieldError(path, expected)
-		}
-		if err := matchResponseValueMatcher(path, matcher, actual); err != nil {
-			return nil, err
-		}
-		return actual, nil
-	}
-}
-
-// materializeExpectedMatchersInArray replaces matchers nested inside array items.
-func materializeExpectedMatchersInArray(path string, expected []any, actual any) ([]any, error) {
-	materialized := make([]any, len(expected))
-	copy(materialized, expected)
-	for index, nestedExpected := range expected {
-		nestedPath := fmt.Sprintf("%s[%d]", path, index)
-		if matcher, ok := responseValueMatcherFromValue(nestedExpected); ok {
-			switch matcher.key {
-			case responsePresentMatcherKey:
-				return nil, fmt.Errorf("%s: presence marker can be used only as an object field value", nestedPath)
-			case partialResponseAbsentMatcherKey:
-				return nil, fmt.Errorf("%s: absence marker is supported only in partial response mode", nestedPath)
-			}
-		}
-		if !responseTemplateContainsSpecialMatcher(nestedExpected) {
+// caseResponseTarget selects an explicit output, the last output-producing action,
+// or, in dump mode, the last output-producing non-cleanup step.
+func caseResponseTarget[C any](testCase Case[C], outputs map[string]any, dump bool) (Step[C], any, error) {
+	explicit := testCase.Assert.ResponseFromStep
+	var fallback Step[C]
+	for _, step := range slices.Backward(testCase.Steps) {
+		output, produced := outputs[step.ID]
+		if !produced {
 			continue
 		}
-
-		actualValue, ok := actual.([]any)
-		if !ok {
-			return nil, fmt.Errorf("%s: type mismatch: expected array %v, actual %v (%T)", path, expected, actual, actual)
+		if step.ID == explicit || (explicit == "" && step.Kind == StepKindAction) {
+			return step, output, nil
 		}
-		if index >= len(actualValue) {
-			return nil, fmt.Errorf("%s: array length mismatch: expected at least %d, actual %d", path, index+1, len(actualValue))
+		if fallback.ID == "" && step.Kind != StepKindCleanup {
+			fallback = step
 		}
-
-		nestedMaterialized, err := materializeExpectedMatchers(nestedPath, nestedExpected, actualValue[index])
-		if err != nil {
-			return nil, err
-		}
-		materialized[index] = nestedMaterialized
 	}
-	return materialized, nil
+	if explicit != "" {
+		return Step[C]{}, nil, fmt.Errorf("%q: response from step %q is not available", testCase.SourcePath, explicit)
+	}
+	if dump && fallback.ID != "" {
+		return fallback, outputs[fallback.ID], nil
+	}
+	return Step[C]{}, nil, fmt.Errorf("%q: no output-producing step is available for response selection",
+		testCase.SourcePath)
 }
 
-// partialResponsePath appends the field name to the JSON-like path.
-func partialResponsePath(parentPath, fieldName string) string {
-	if parentPath == "$" {
-		return "$" + "." + fieldName
-	}
-	return parentPath + "." + fieldName
-}
-
-// protoCompareVisit stores an already processed pointer to protect against loops.
-type protoCompareVisit struct {
-	valueType reflect.Type
-	pointer   uintptr
-}
-
-// compareNormalizedResponses compares normalized responses and returns the differences if there is a mismatch.
-func compareNormalizedResponses(expected, actual any) (equal bool, diff string, err error) {
-	if !containsProtoMessage(expected) && !containsProtoMessage(actual) {
-		if reflect.DeepEqual(expected, actual) {
-			return true, "", nil
-		}
-
-		diff, err = safeCmpDiff(expected, actual)
-		if err != nil {
-			return false, "", err
-		}
-		return false, diff, nil
-	}
-
-	expectedView, err := normalizeProtoMessagesInValue(expected)
+// dumpCaseResponse prints the selected response rather than checking assert.response.
+func dumpCaseResponse[C any](testCase Case[C], outputs map[string]any) error {
+	_, actual, err := caseResponseTarget(testCase, outputs, true)
 	if err != nil {
-		return false, "", fmt.Errorf("normalize expected response protobuf values: %w", err)
+		return fmt.Errorf("response dump: %w", err)
 	}
-	actualView, err := normalizeProtoMessagesInValue(actual)
+	data, err := encodeIndentedJSON(actual)
 	if err != nil {
-		return false, "", fmt.Errorf("normalize actual response protobuf values: %w", err)
+		return fmt.Errorf("response dump failed: %w", err)
 	}
-	if reflect.DeepEqual(expectedView, actualView) {
-		return true, "", nil
-	}
-
-	diff, err = jsonLikeDiff(expectedView, actualView)
-	if err != nil {
-		return false, "", err
-	}
-	return false, diff, nil
+	return errors.New("ITESTKIT_RESPONSE_DUMP_BEGIN\n" + data + "\nITESTKIT_RESPONSE_DUMP_END")
 }
 
 // jsonLikeDiff builds human-readable diff output for JSON-like values.
@@ -1468,366 +667,8 @@ func jsonLikeDiff(expected, actual any) (string, error) {
 	return diff, nil
 }
 
-// normalizeProtoMessagesInValue converts protobuf values ​​to JSON-like form for comparison.
-func normalizeProtoMessagesInValue(value any) (any, error) {
-	return normalizeProtoMessagesInReflectValue(reflect.ValueOf(value), make(map[protoCompareVisit]bool))
-}
-
-// normalizeProtoMessagesInReflectValue recursively constructs a JSON-like value without internal protobuf fields.
-func normalizeProtoMessagesInReflectValue(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if !value.IsValid() {
-		return nilNormalizedValue(), nil
-	}
-	if isProtoMessageValue(value) {
-		return normalizeProtoMessageValue(value)
-	}
-
-	kind := value.Kind()
-	if kind == reflect.Interface {
-		return normalizeProtoMessagesInInterface(value, visited)
-	}
-	if kind == reflect.Pointer {
-		return normalizeProtoMessagesInPointer(value, visited)
-	}
-	if kind == reflect.Slice || kind == reflect.Array {
-		return normalizeProtoMessagesInIndexed(value, visited)
-	}
-	if kind == reflect.Map {
-		return normalizeProtoMessagesInMap(value, visited)
-	}
-	if kind == reflect.Struct {
-		return normalizeProtoMessagesInStruct(value, visited)
-	}
-	if !value.CanInterface() {
-		return nilNormalizedValue(), nil
-	}
-	return value.Interface(), nil
-}
-
-// normalizeProtoMessageValue converts a single proto.Message to a JSON-like value.
-func normalizeProtoMessageValue(value reflect.Value) (any, error) {
-	message, ok := protoMessageFromValue(value)
-	if !ok {
-		return nil, fmt.Errorf("value %s does not implement proto.Message", value.Type())
-	}
-	if isNilValue(value) {
-		return nilNormalizedValue(), nil
-	}
-	return protojsonview.NormalizeMessage(message)
-}
-
-// normalizeProtoMessagesInInterface expands the interface value.
-func normalizeProtoMessagesInInterface(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-	return normalizeProtoMessagesInReflectValue(value.Elem(), visited)
-}
-
-// normalizeProtoMessagesInPointer expands the pointer and protects the traversal from loops.
-func normalizeProtoMessagesInPointer(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-
-	visit := protoCompareVisit{
-		valueType: value.Type(),
-		pointer:   value.Pointer(),
-	}
-	if visited[visit] {
-		return nil, fmt.Errorf("cyclic normalized response at %s", value.Type())
-	}
-	visited[visit] = true
-	defer delete(visited, visit)
-
-	return normalizeProtoMessagesInReflectValue(value.Elem(), visited)
-}
-
-// normalizeProtoMessagesInIndexed converts an array or slice to a JSON-like slice.
-func normalizeProtoMessagesInIndexed(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.Kind() == reflect.Slice && value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-
-	items := make([]any, 0, value.Len())
-	for index := range value.Len() {
-		item, err := normalizeProtoMessagesInReflectValue(value.Index(index), visited)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, nil
-}
-
-// normalizeProtoMessagesInMap converts the map to a JSON-like value.
-func normalizeProtoMessagesInMap(value reflect.Value, visited map[protoCompareVisit]bool) (any, error) {
-	if value.IsNil() {
-		return nilNormalizedValue(), nil
-	}
-	if value.Type().Key().Kind() == reflect.String {
-		return normalizeProtoMessagesInStringMap(value, visited)
-	}
-	return normalizeProtoMessagesInAnyMap(value, visited)
-}
-
-// normalizeProtoMessagesInStringMap saves the map's string keys.
-func normalizeProtoMessagesInStringMap(
-	value reflect.Value,
-	visited map[protoCompareVisit]bool,
-) (map[string]any, error) {
-	items := make(map[string]any, value.Len())
-	for _, key := range value.MapKeys() {
-		item, err := normalizeProtoMessagesInReflectValue(value.MapIndex(key), visited)
-		if err != nil {
-			return nil, err
-		}
-		items[key.String()] = item
-	}
-	return items, nil
-}
-
-// normalizeProtoMessagesInAnyMap converts non-string map keys to strings for the JSON representation.
-func normalizeProtoMessagesInAnyMap(value reflect.Value, visited map[protoCompareVisit]bool) (map[string]any, error) {
-	items := make(map[string]any, value.Len())
-	for _, key := range value.MapKeys() {
-		if !key.CanInterface() {
-			return nil, fmt.Errorf("map key %s cannot be converted to interface", key.Type())
-		}
-		item, err := normalizeProtoMessagesInReflectValue(value.MapIndex(key), visited)
-		if err != nil {
-			return nil, err
-		}
-		items[fmt.Sprint(key.Interface())] = item
-	}
-	return items, nil
-}
-
-// normalizeProtoMessagesInStruct converts the exported fields of the structure to a JSON-like map.
-func normalizeProtoMessagesInStruct(value reflect.Value, visited map[protoCompareVisit]bool) (map[string]any, error) {
-	fields := make(map[string]any, value.NumField())
-	for index := range value.NumField() {
-		field := value.Type().Field(index)
-		if !field.IsExported() {
-			continue
-		}
-
-		fieldValue, err := normalizeProtoMessagesInReflectValue(value.Field(index), visited)
-		if err != nil {
-			return nil, err
-		}
-		fields[field.Name] = fieldValue
-	}
-	return fields, nil
-}
-
-// nilNormalizedValue returns a JSON-like nil without nilnil triggering.
-func nilNormalizedValue() any {
-	return nil
-}
-
-// containsProtoMessage checks for the presence of proto.Message in the values.
-func containsProtoMessage(values ...any) bool {
-	for _, value := range values {
-		if containsProtoMessageValue(reflect.ValueOf(value), make(map[protoCompareVisit]bool)) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsProtoMessageValue recursively looks up proto.Message without expanding the proto messages themselves.
-func containsProtoMessageValue(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	if !value.IsValid() {
-		return false
-	}
-	if isProtoMessageValue(value) {
-		return true
-	}
-
-	kind := value.Kind()
-	if kind == reflect.Interface {
-		return !value.IsNil() && containsProtoMessageValue(value.Elem(), visited)
-	}
-	if kind == reflect.Pointer {
-		return containsProtoMessageInPointer(value, visited)
-	}
-	if kind == reflect.Slice || kind == reflect.Array {
-		return containsProtoMessageInIndexed(value, visited)
-	}
-	if kind == reflect.Map {
-		return containsProtoMessageInMap(value, visited)
-	}
-	if kind == reflect.Struct {
-		return containsProtoMessageInStruct(value, visited)
-	}
-	return false
-}
-
-// containsProtoMessageInPointer checks the value under the pointer without protobuf.
-func containsProtoMessageInPointer(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	if value.IsNil() {
-		return false
-	}
-	visit := protoCompareVisit{
-		valueType: value.Type(),
-		pointer:   value.Pointer(),
-	}
-	if visited[visit] {
-		return false
-	}
-	visited[visit] = true
-	defer delete(visited, visit)
-	return containsProtoMessageValue(value.Elem(), visited)
-}
-
-// containsProtoMessageInIndexed checks the elements of an array or slice.
-func containsProtoMessageInIndexed(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	for index := range value.Len() {
-		if containsProtoMessageValue(value.Index(index), visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsProtoMessageInMap checks the keys and values ​​of the map.
-func containsProtoMessageInMap(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	for _, key := range value.MapKeys() {
-		if containsProtoMessageValue(key, visited) || containsProtoMessageValue(value.MapIndex(key), visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsProtoMessageInStruct checks the fields of a structure.
-func containsProtoMessageInStruct(value reflect.Value, visited map[protoCompareVisit]bool) bool {
-	for _, field := range value.Fields() {
-		if containsProtoMessageValue(field, visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// isProtoMessageValue checks whether the value implements proto.Message.
-func isProtoMessageValue(value reflect.Value) bool {
-	return value.IsValid() && value.Type().Implements(reflect.TypeFor[proto.Message]())
-}
-
-// protoMessageFromValue returns proto.Message from reflect.Value.
-func protoMessageFromValue(value reflect.Value) (proto.Message, bool) {
-	if !isProtoMessageValue(value) || !value.CanInterface() {
-		return nil, false
-	}
-	message, ok := value.Interface().(proto.Message)
-	return message, ok
-}
-
-// isNilValue checks for nil for types that can be nil.
-func isNilValue(value reflect.Value) bool {
-	kind := value.Kind()
-	if kind == reflect.Chan || kind == reflect.Func || kind == reflect.Interface || kind == reflect.Map ||
-		kind == reflect.Pointer || kind == reflect.Slice {
-		return value.IsNil()
-	}
-	return false
-}
-
-// responseMismatchError generates a response mismatch error.
-func responseMismatchError(sourcePath, diff string) error {
-	if diff == "" {
-		return fmt.Errorf("%q: response mismatch", sourcePath)
-	}
-
-	return fmt.Errorf("%q: response mismatch (-want +got):\n%s", sourcePath, diff)
-}
-
-// responseDumpError returns a JSON dump of the actual response as the only error content.
-func responseDumpError(actualNormalized any) error {
-	actualDump := actualNormalized
-	var err error
-	if containsProtoMessage(actualNormalized) {
-		actualDump, err = normalizeProtoMessagesInValue(actualNormalized)
-		if err != nil {
-			return fmt.Errorf("response dump failed: %w", err)
-		}
-	}
-
-	actualResponseJSON, err := encodeIndentedJSON(actualDump)
-	if err != nil {
-		return fmt.Errorf("response dump failed: %w", err)
-	}
-
-	return errors.New("ITESTKIT_RESPONSE_DUMP_BEGIN\n" + actualResponseJSON + "\nITESTKIT_RESPONSE_DUMP_END")
-}
-
-// encodeIndentedJSON encodes the value into formatted JSON without HTML escaping.
+// encodeIndentedJSON marshals canonical JSON in deterministic human-readable form.
 func encodeIndentedJSON(value any) (string, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-
-	if err := encoder.Encode(value); err != nil {
-		return "", err
-	}
-
-	return strings.TrimRight(buffer.String(), "\n"), nil
-}
-
-// assertExpectedErrorResult tests the assert branch for an expected error.
-func assertExpectedErrorResult[S comparable](
-	sourcePath string,
-	assertSection Assert[S],
-	executionErr error,
-	inspector ErrorInspector[S],
-) error {
-	if executionErr == nil {
-		return fmt.Errorf(
-			"%q: expected error with code %v, got nil",
-			sourcePath,
-			assertSection.Code,
-		)
-	}
-	if inspector == nil {
-		return fmt.Errorf("%q: error inspector is nil", sourcePath)
-	}
-
-	code, message, ok := inspector.FromError(executionErr)
-	if !ok {
-		return fmt.Errorf("%q: failed to inspect error", sourcePath)
-	}
-	if code != assertSection.Code {
-		return fmt.Errorf(
-			"%q: expected error code %v, got %v",
-			sourcePath,
-			assertSection.Code,
-			code,
-		)
-	}
-	if assertSection.MessageContains != "" && !strings.Contains(message, assertSection.MessageContains) {
-		return fmt.Errorf(
-			"%q: expected error message to contain %q",
-			sourcePath,
-			assertSection.MessageContains,
-		)
-	}
-
-	return nil
-}
-
-// safeCmpDiff returns diff from go-cmp.
-//
-// cmp.Diff may panic on some types (for example, if there are non-exported fields),
-// so here we play it safe and return an error instead of panic.
-func safeCmpDiff(expected, actual any, options ...cmp.Option) (diff string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("cmp diff panic: %v", r)
-		}
-	}()
-
-	return cmp.Diff(expected, actual, options...), nil
+	data, err := json.Marshal(value, json.Deterministic(true), jsontext.Multiline(true), jsontext.WithIndent("  "))
+	return string(data), err
 }

@@ -1,0 +1,20 @@
+{
+  // Insert an order, then inspect the persisted row using a bound parameter.
+  "name": "inserted order is visible to QuerySQL",
+  "steps": [
+    {
+      "id": "insert",
+      "kind": "action",
+      "handler": "ExecSQL",
+      "request": { "sql": "INSERT INTO orders (id, amount) VALUES (?, ?)", "args": [42, 350] },
+      "expect": { "rows_affected": 1 }
+    },
+    {
+      "id": "find",
+      "kind": "verify",
+      "handler": "QuerySQL",
+      "request": { "sql": "SELECT id, amount FROM orders WHERE id = ?", "args": [42], "format": "rows" },
+      "expect": { "rows": [{ "id": 42, "amount": 350 }] }
+    }
+  ]
+}

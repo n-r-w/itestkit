@@ -1,14 +1,14 @@
+//go:build integration
+
 package kafkaoutbound
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // sendOrderEventRequest describes action step request for outbound event publishing.
@@ -32,9 +32,9 @@ type sendOrderEventHandler struct{}
 var _ itestkit.Handler[*outboundHarness] = (*sendOrderEventHandler)(nil)
 
 // DecodeRequest decodes action step request.
-func (sendOrderEventHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (sendOrderEventHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &sendOrderEventRequest{Topic: "", OrderID: "", Status: "", Headers: nil}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode SendOrderEvent request: %w", err)
 	}
 	if request.Topic == "" {
@@ -51,9 +51,9 @@ func (sendOrderEventHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected action response.
-func (sendOrderEventHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (sendOrderEventHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &sendOrderEventResponse{Published: false, Topic: "", OrderID: ""}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode SendOrderEvent response: %w", err)
 	}
 
@@ -86,19 +86,4 @@ func (sendOrderEventHandler) Invoke(ctx context.Context, harness *outboundHarnes
 // NormalizeResponse returns action response unchanged.
 func (sendOrderEventHandler) NormalizeResponse(response any) (any, error) {
 	return response, nil
-}
-
-// decodeStrictJSON decodes JSON with unknown fields and trailing data rejected.
-func decodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode json: %w", err)
-	}
-
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
-	}
-
-	return nil
 }

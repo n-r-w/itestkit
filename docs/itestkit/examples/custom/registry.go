@@ -1,9 +1,10 @@
 package custom
 
 import (
+	"context"
 	"testing"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // newExampleRegistry builds the minimal handler set for cases.
@@ -13,7 +14,11 @@ func newExampleRegistry() itestkit.MapRegistry[*echoClient] {
 		"Echo":           echoHandler{},
 		"PublishEvent":   publishEventHandler{},
 		"AwaitProcessed": awaitProcessedHandler{},
-		"VerifyState":    verifyStateHandler{},
+		"VerifyState": itestkit.JSONHandler(func(
+			ctx context.Context, client *echoClient, _ struct{},
+		) (*verifyStateResponse, error) {
+			return client.VerifyState(ctx)
+		}),
 	})
 }
 
@@ -21,32 +26,15 @@ func newExampleRegistry() itestkit.MapRegistry[*echoClient] {
 type exampleHarnessFactory struct{}
 
 var (
-	_ itestkit.HarnessFactory[*echoClient]                    = (*exampleHarnessFactory)(nil)
-	_ itestkit.SuiteLifecycle[struct{}]                       = (*exampleHarnessFactory)(nil)
 	_ itestkit.SuiteCaseHarnessFactory[struct{}, *echoClient] = (*exampleHarnessFactory)(nil)
 )
 
-// New returns a new client so steps do not affect each other.
-func (exampleHarnessFactory) New(_ *testing.T) *echoClient {
+// NewCaseHarness creates isolated state for one scenario.
+func (exampleHarnessFactory) NewCaseHarness(_ *testing.T, _ struct{}) *echoClient {
 	return &echoClient{
 		prefix:       "",
 		publishedID:  "",
 		processed:    false,
 		awaitAttempt: 0,
 	}
-}
-
-// SetupSuite prepares suite context for a case set.
-func (exampleHarnessFactory) SetupSuite(_ *testing.T) (struct{}, error) {
-	return struct{}{}, nil
-}
-
-// TeardownSuite releases suite resources (none in this example).
-func (exampleHarnessFactory) TeardownSuite(_ *testing.T, _ struct{}) error {
-	return nil
-}
-
-// NewCaseHarness creates an isolated harness for a single case.
-func (factory exampleHarnessFactory) NewCaseHarness(t *testing.T, _ struct{}) *echoClient {
-	return factory.New(t)
 }

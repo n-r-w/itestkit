@@ -1,28 +1,30 @@
 package itestkit
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 )
 
-// DecodeStrictJSON decodes JSON without unknown fields and trailing data.
-//
-// This aligns the behavior of custom handlers with the underlying `itestkit` guarantees
-// and removes duplication of the same strict decode code between packages.
-func DecodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(target); err != nil {
+// DecodeStrictJSON decodes one JSON value, rejects unknown struct fields, and preserves untyped numbers.
+func DecodeStrictJSON(raw jsontext.Value, target any) error {
+	if err := json.Unmarshal(raw, target, json.RejectUnknownMembers(true),
+		json.WithUnmarshalers(json.UnmarshalFromFunc(decodeUntypedJSON))); err != nil {
 		return fmt.Errorf("decode json: %w", err)
 	}
+	return nil
+}
 
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
+// decodeUntypedJSON preserves number lexemes when no concrete Go type has been supplied.
+func decodeUntypedJSON(dec *jsontext.Decoder, target *any) error {
+	if *target != nil {
+		return errors.ErrUnsupported // Preserve v2 decoding into the existing concrete type.
 	}
-
+	value, err := readJSONNode(dec)
+	if err != nil {
+		return err
+	}
+	*target = value
 	return nil
 }

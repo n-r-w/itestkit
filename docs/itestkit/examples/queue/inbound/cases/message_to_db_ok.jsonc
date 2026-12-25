@@ -11,10 +11,14 @@
         {
             "id": "publish-order",
             "kind": "publish",
-            "handler": "PublishOrder",
+            "handler": "PublishMessage",
             "request": {
-                "order_id": "order-100",
-                "amount": 4200
+                // Every record needs a logical destination, including in a batch.
+                "topic": "orders",
+                "payload": {
+                    "order_id": "order-100",
+                    "amount": 4200
+                }
             }
         },
         {

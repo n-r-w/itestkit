@@ -1,11 +1,49 @@
 package itestkit
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+// TestComposeRegistries checks sorted names, dynamic resolution and duplicate rejection.
+func TestComposeRegistries(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	ctrl := gomock.NewController(t)
+	handler := NewMockHandler[string](ctrl)
+	left := NewMockHandlerRegistry[string](ctrl)
+	left.EXPECT().Supported().Return([]string{"b"})
+	left.EXPECT().Resolve("dynamic").Return(handler, nil)
+	left.EXPECT().Resolve("a").AnyTimes().Return(NewMockHandler[string](ctrl), nil)
+	right := NewMockHandlerRegistry[string](ctrl)
+	right.EXPECT().Supported().Return([]string{"a"}).Times(3)
+	right.EXPECT().Resolve("a").Return(handler, nil)
+	gomock.InOrder(
+		left.EXPECT().Resolve("fallback").Return(nil, errors.New("not handled here")),
+		right.EXPECT().Resolve("fallback").Return(handler, nil),
+	)
+
+	// Act
+	composed, err := ComposeRegistries[string](left, right)
+	_, duplicate := ComposeRegistries[string](right, right)
+
+	// Assert
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "b"}, composed.Supported())
+	advertised, err := composed.Resolve("a")
+	require.NoError(t, err)
+	require.Same(t, handler, advertised)
+	dynamic, err := composed.Resolve("dynamic")
+	require.NoError(t, err)
+	require.Same(t, handler, dynamic)
+	fallback, err := composed.Resolve("fallback")
+	require.NoError(t, err)
+	require.Same(t, handler, fallback)
+	require.ErrorContains(t, duplicate, `"a"`)
+}
 
 // TestNewMapRegistry_Resolve checks the successful resolution of the handler by name.
 func TestNewMapRegistry_Resolve(t *testing.T) {

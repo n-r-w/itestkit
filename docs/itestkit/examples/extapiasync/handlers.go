@@ -1,14 +1,11 @@
 package extapiasync
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
+	"encoding/json/jsontext"
 	"fmt"
-	"io"
 
-	"github.com/n-r-w/itestkit"
+	"github.com/n-r-w/itestkit/v2"
 )
 
 // seedDataHandler binds the prepare step to loading initial data.
@@ -17,9 +14,9 @@ type seedDataHandler struct{}
 var _ itestkit.Handler[*asyncClient] = (*seedDataHandler)(nil)
 
 // DecodeRequest decodes input data for prepare initialization.
-func (seedDataHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (seedDataHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &seedDataRequest{Orders: make([]seedOrder, 0)}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode SeedData request: %w", err)
 	}
 
@@ -27,12 +24,12 @@ func (seedDataHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes the expected prepare-step response.
-func (seedDataHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (seedDataHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &seedDataResponse{StoredOrders: 0}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode SeedData response: %w", err)
 	}
 
@@ -60,12 +57,12 @@ type planExternalChargeHandler struct{}
 var _ itestkit.Handler[*asyncClient] = (*planExternalChargeHandler)(nil)
 
 // DecodeRequest decodes expected external request and stub response.
-func (planExternalChargeHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (planExternalChargeHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &planExternalChargeRequest{
 		ExpectedRequest: externalChargeRequest{OrderID: "", Amount: 0},
 		StubResponse:    externalChargeResponse{Result: "", ApprovalCode: ""},
 	}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalCharge request: %w", err)
 	}
 
@@ -73,12 +70,12 @@ func (planExternalChargeHandler) DecodeRequest(raw json.RawMessage) (any, error)
 }
 
 // DecodeExpectedResponse decodes expected planning confirmation.
-func (planExternalChargeHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (planExternalChargeHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &planExternalChargeResponse{Planned: false}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode PlanExternalCharge response: %w", err)
 	}
 
@@ -106,9 +103,9 @@ type submitOrderHandler struct{}
 var _ itestkit.Handler[*asyncClient] = (*submitOrderHandler)(nil)
 
 // DecodeRequest decodes action-step payload.
-func (submitOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (submitOrderHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &submitOrderRequest{OrderID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode SubmitOrder request: %w", err)
 	}
 
@@ -116,12 +113,12 @@ func (submitOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected action response.
-func (submitOrderHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (submitOrderHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &submitOrderResponse{OrderID: "", State: ""}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode SubmitOrder response: %w", err)
 	}
 
@@ -149,9 +146,9 @@ type awaitExternalSyncHandler struct{}
 var _ itestkit.Handler[*asyncClient] = (*awaitExternalSyncHandler)(nil)
 
 // DecodeRequest decodes await polling parameters.
-func (awaitExternalSyncHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (awaitExternalSyncHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &awaitExternalSyncRequest{OrderID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode AwaitExternalSync request: %w", err)
 	}
 
@@ -159,12 +156,12 @@ func (awaitExternalSyncHandler) DecodeRequest(raw json.RawMessage) (any, error) 
 }
 
 // DecodeExpectedResponse decodes expected await-step state.
-func (awaitExternalSyncHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (awaitExternalSyncHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &awaitExternalSyncResponse{OrderID: "", State: "", Attempts: 0}
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode AwaitExternalSync response: %w", err)
 	}
 
@@ -192,9 +189,9 @@ type verifyExternalChargeHandler struct{}
 var _ itestkit.Handler[*asyncClient] = (*verifyExternalChargeHandler)(nil)
 
 // DecodeRequest decodes outbound-call verification parameters.
-func (verifyExternalChargeHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (verifyExternalChargeHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &verifyExternalChargeRequest{OrderID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalCharge request: %w", err)
 	}
 
@@ -202,7 +199,7 @@ func (verifyExternalChargeHandler) DecodeRequest(raw json.RawMessage) (any, erro
 }
 
 // DecodeExpectedResponse decodes expected verify response.
-func (verifyExternalChargeHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (verifyExternalChargeHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &verifyExternalChargeResponse{
 		Called:      false,
 		CallsCount:  0,
@@ -211,7 +208,7 @@ func (verifyExternalChargeHandler) DecodeExpectedResponse(raw json.RawMessage) (
 	if len(raw) == 0 {
 		return response, nil
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode VerifyExternalCharge response: %w", err)
 	}
 
@@ -239,9 +236,9 @@ type getOrderHandler struct{}
 var _ itestkit.Handler[*asyncClient] = (*getOrderHandler)(nil)
 
 // DecodeRequest decodes order-read parameters.
-func (getOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
+func (getOrderHandler) DecodeRequest(raw jsontext.Value) (any, error) {
 	request := &getOrderRequest{OrderID: ""}
-	if err := decodeStrictJSON(raw, request); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, request); err != nil {
 		return nil, fmt.Errorf("decode GetOrder request: %w", err)
 	}
 
@@ -249,14 +246,14 @@ func (getOrderHandler) DecodeRequest(raw json.RawMessage) (any, error) {
 }
 
 // DecodeExpectedResponse decodes expected final response for assert.response.
-func (getOrderHandler) DecodeExpectedResponse(raw json.RawMessage) (any, error) {
+func (getOrderHandler) DecodeExpectedResponse(raw jsontext.Value) (any, error) {
 	response := &getOrderResponse{
 		OrderID:        "",
 		Processed:      false,
 		ExternalResult: "",
 		ApprovalCode:   "",
 	}
-	if err := decodeStrictJSON(raw, response); err != nil {
+	if err := itestkit.DecodeStrictJSON(raw, response); err != nil {
 		return nil, fmt.Errorf("decode GetOrder response: %w", err)
 	}
 
@@ -276,18 +273,4 @@ func (getOrderHandler) Invoke(ctx context.Context, client *asyncClient, request 
 // NormalizeResponse returns GetOrder response unchanged.
 func (getOrderHandler) NormalizeResponse(response any) (any, error) {
 	return response, nil
-}
-
-// decodeStrictJSON enforces strict decoding of requests and expected responses.
-func decodeStrictJSON(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode json: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: trailing data")
-	}
-
-	return nil
 }

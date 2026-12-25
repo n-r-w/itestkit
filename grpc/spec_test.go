@@ -2,7 +2,7 @@ package grpc
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"reflect"
 	"testing"
 
@@ -118,6 +118,7 @@ func TestNewHandlerSpec_NormalizeResponse_ProtoDeepEqualHazard(t *testing.T) {
 func TestRegistry_Resolve_UsesCustomDecodeHooks(t *testing.T) {
 	t.Parallel()
 
+	// Arrange.
 	requestDecoded := false
 	expectedDecoded := false
 
@@ -130,14 +131,14 @@ func TestRegistry_Resolve_UsesCustomDecodeHooks(t *testing.T) {
 		},
 		nil,
 	)
-	spec.DecodeRequestJSON = func(_ json.RawMessage, request proto.Message) error {
+	spec.DecodeRequestJSON = func(_ jsontext.Value, request proto.Message) error {
 		requestDecoded = true
 		typedRequest, ok := request.(*wrapperspb.StringValue)
 		require.True(t, ok)
 		typedRequest.Value = "request-from-hook"
 		return nil
 	}
-	spec.DecodeExpectedResponseJSON = func(_ json.RawMessage, response proto.Message) error {
+	spec.DecodeExpectedResponseJSON = func(_ jsontext.Value, response proto.Message) error {
 		expectedDecoded = true
 		typedResponse, ok := response.(*wrapperspb.StringValue)
 		require.True(t, ok)
@@ -152,12 +153,13 @@ func TestRegistry_Resolve_UsesCustomDecodeHooks(t *testing.T) {
 	handler, err := registry.Resolve("Test")
 	require.NoError(t, err)
 
-	request, err := handler.DecodeRequest(json.RawMessage(`{"ignored":true}`))
+	// Act and assert.
+	request, err := handler.DecodeRequest(jsontext.Value(`{"ignored":true}`))
 	require.NoError(t, err)
 	require.True(t, requestDecoded)
 	require.Equal(t, "request-from-hook", request.(*wrapperspb.StringValue).GetValue())
 
-	expected, err := handler.DecodeExpectedResponse(json.RawMessage(`{"ignored":true}`))
+	expected, err := handler.DecodeExpectedResponse(jsontext.Value(`{"ignored":true}`))
 	require.NoError(t, err)
 	require.True(t, expectedDecoded)
 	require.Equal(t, "expected-from-hook", expected.(*wrapperspb.StringValue).GetValue())
