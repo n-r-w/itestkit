@@ -6,9 +6,11 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,21 +51,27 @@ func (factory suiteHarnessFactory[SC, C]) New(t *testing.T) C {
 // ParallelismLimiter bounds concurrent cases across RunCases calls that share it.
 // Create one with NewParallelismLimiter before passing it to WithParallelismLimiter.
 type ParallelismLimiter struct {
-	// slots accounts for cases active across the participating runs.
-	slots *semaphore.Weighted
-	// limit is the total number of case slots.
+	// slots creates one shared semaphore on first admission, after test flag parsing.
+	slots func() *semaphore.Weighted
+	// limit is the configured capacity before applying -parallel.
 	limit int
 }
 
 // NewParallelismLimiter creates a shared limiter. Nonpositive limits use DefaultParallelCasesLimit.
 func NewParallelismLimiter(limit int) *ParallelismLimiter {
 	limit = parallelismLimitOrDefault(limit)
-	return &ParallelismLimiter{slots: semaphore.NewWeighted(int64(limit)), limit: limit}
+	return &ParallelismLimiter{
+		limit: limit,
+		slots: sync.OnceValue(func() *semaphore.Weighted {
+			return semaphore.NewWeighted(int64(capByTestParallel(limit)))
+		}),
+	}
 }
 
-// Limit returns the total number of cases that can execute concurrently using the limiter.
+// Limit returns the combined capacity, capped by an explicit go test -parallel.
+// Before flag parsing it reports the configured capacity without reserving slots.
 func (limiter *ParallelismLimiter) Limit() int {
-	return limiter.limit
+	return capByTestParallel(limiter.limit)
 }
 
 // RunCasesOption configures the behavior of RunCases.
@@ -101,7 +109,22 @@ func defaultRunCasesConfig() runCasesConfig {
 
 // effectiveParallelismLimit returns the current limit of parallel cases.
 func (config runCasesConfig) effectiveParallelismLimit() int {
-	return parallelismLimitOrDefault(config.parallelismLimit)
+	return capByTestParallel(parallelismLimitOrDefault(config.parallelismLimit))
+}
+
+// capByTestParallel considers only explicitly set flags, not Go's GOMAXPROCS default.
+func capByTestParallel(limit int) int {
+	if !flag.Parsed() {
+		return limit
+	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test.parallel" {
+			if n, err := strconv.Atoi(f.Value.String()); err == nil && n > 0 {
+				limit = min(limit, n)
+			}
+		}
+	})
+	return limit
 }
 
 // parallelismLimitOrDefault uses the default capacity when no positive limit was supplied.
@@ -146,15 +169,16 @@ func WithContinueOnFailure() RunCasesOption {
 }
 
 // WithParallelCases enables parallel running of cases.
-// The limit of parallel cases can be configured via WithParallelismLimit.
-// By default, the limit is DefaultParallelCasesLimit.
+// Each run defaults to DefaultParallelCasesLimit unless a local or shared limit is set.
+// An explicit go test -parallel caps either limit without enabling parallel mode itself.
 func WithParallelCases() RunCasesOption {
 	return func(config *runCasesConfig) {
 		config.parallel = true
 	}
 }
 
-// WithParallelismLimit sets the limit of parallel cases and enables parallel mode.
+// WithParallelismLimit enables parallel mode and sets a per-run limit capped by explicit -parallel.
+// Nonpositive values leave the configured limit unchanged.
 func WithParallelismLimit(limit int) RunCasesOption {
 	return func(config *runCasesConfig) {
 		config.parallel = true
@@ -166,7 +190,8 @@ func WithParallelismLimit(limit int) RunCasesOption {
 }
 
 // WithParallelismLimiter enables parallel execution with a shared case limit.
-// A nil limiter is ignored. A shared limiter takes precedence over WithParallelismLimit.
+// A nil limiter is ignored. A shared limiter takes precedence over WithParallelismLimit
+// in either order. An explicit -parallel caps the combined capacity, not each run separately.
 func WithParallelismLimiter(limiter *ParallelismLimiter) RunCasesOption {
 	return func(config *runCasesConfig) {
 		if limiter != nil {
@@ -302,31 +327,32 @@ func executeCasesInParallelFailFast[C any](
 	config runCasesConfig,
 ) error {
 	group, runContext := errgroup.WithContext(t.Context())
-	limiter := config.parallelismLimiter
+	var slots *semaphore.Weighted
 	var cancelRun context.CancelFunc
 	var cancelOnce sync.Once
-	if limiter == nil {
+	if config.parallelismLimiter == nil {
 		group.SetLimit(config.effectiveParallelismLimit())
 	} else {
+		slots = config.parallelismLimiter.slots()
 		runContext, cancelRun = context.WithCancel(t.Context())
 		defer cancelRun()
 	}
 
 	for _, testCase := range cases {
 		// Waiting on the shared limiter must stop if this group fails.
-		if limiter != nil {
-			if err := limiter.slots.Acquire(runContext, 1); err != nil {
+		if slots != nil {
+			if err := slots.Acquire(runContext, 1); err != nil {
 				break
 			}
 			if runContext.Err() != nil {
-				limiter.slots.Release(1)
+				slots.Release(1)
 				break
 			}
 		}
 
 		group.Go(func() error {
-			if limiter != nil {
-				defer limiter.slots.Release(1)
+			if slots != nil {
+				defer slots.Release(1)
 			}
 			ok, caseErr := runParallelCase(runContext, t, testCase, harnessFactory, inspector, config)
 			if errors.Is(caseErr, context.Canceled) && runContext.Err() != nil {
@@ -334,7 +360,7 @@ func executeCasesInParallelFailFast[C any](
 			}
 
 			err := buildCaseExecutionError(testCase.Name, ok, caseErr)
-			if limiter == nil || err == nil {
+			if slots == nil || err == nil {
 				return err
 			}
 
@@ -362,7 +388,7 @@ func executeCasesInParallelContinue[C any](
 	runContext := t.Context()
 	var slots *semaphore.Weighted
 	if config.parallelismLimiter != nil {
-		slots = config.parallelismLimiter.slots
+		slots = config.parallelismLimiter.slots()
 	} else {
 		slots = semaphore.NewWeighted(int64(config.effectiveParallelismLimit()))
 	}

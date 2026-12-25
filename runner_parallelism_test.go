@@ -3,6 +3,9 @@ package itestkit
 import (
 	"context"
 	"errors"
+	"flag"
+	"os"
+	"os/exec"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -17,58 +20,143 @@ import (
 func TestNewParallelismLimiter(t *testing.T) {
 	t.Parallel()
 
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 	require.Equal(t, 3, NewParallelismLimiter(3).Limit())
 	require.Equal(t, DefaultParallelCasesLimit, NewParallelismLimiter(0).Limit())
 	require.Equal(t, DefaultParallelCasesLimit, NewParallelismLimiter(-1).Limit())
 }
 
-// TestRunCases_SharedParallelismLimiter checks one cap across concurrent fail-fast and continue runs.
+// Package initialization must not freeze the pre-parse capacity.
+var (
+	earlyLimiter = NewParallelismLimiter(8)
+	earlyLimit   = earlyLimiter.Limit()
+)
+
+// rerunWithoutParallelFlag isolates scenarios that require their configured capacity.
+func rerunWithoutParallelFlag(t *testing.T) bool {
+	t.Helper()
+	explicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test.parallel" {
+			explicit = true
+		}
+	})
+	if explicit {
+		runParallelismBinary(t, 0)
+	}
+	return explicit
+}
+
+// runParallelismBinary runs only the calling test with a fresh flag set.
+func runParallelismBinary(t *testing.T, limit int) {
+	t.Helper()
+	binary, err := os.Executable()
+	require.NoError(t, err)
+	args := []string{"-test.run=^" + t.Name() + "$", "-test.timeout=30s", "-test.v"}
+	if limit > 0 {
+		args = append(args, "-test.parallel="+strconv.Itoa(limit))
+	}
+	cmd := exec.CommandContext(t.Context(), binary, args...)
+	cmd.Env = append(cmd.Environ(), "ITESTKIT_TEST_PARALLEL="+strconv.Itoa(limit), "GOMAXPROCS=2")
+	output, err := cmd.CombinedOutput()
+	require.NoErrorf(t, err, "parallel=%d: %s", limit, output)
+	t.Logf("parallel=%d: %s", limit, output)
+}
+
+// TestRunCases_ParallelFlag checks both failure policies, including an explicit Go default.
+func TestRunCases_ParallelFlag(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: zero means omitted, even though the child has GOMAXPROCS=2.
+	value := os.Getenv("ITESTKIT_TEST_PARALLEL")
+	if value == "" {
+		for _, limit := range []int{0, 1, 2, 8} {
+			runParallelismBinary(t, limit)
+		}
+		return
+	}
+
+	// Act and assert: exercise each configuration with successful cases.
+	for _, mode := range []string{"fail-fast", "continue"} {
+		check := func(name string, want int, options ...RunCasesOption) {
+			if mode == "continue" {
+				options = append(options, WithContinueOnFailure())
+			}
+			t.Run(mode+"-"+name, func(t *testing.T) {
+				t.Parallel()
+				config := applyRunCasesOptions(options)
+				capacity := 1
+				if config.parallel {
+					capacity = config.effectiveParallelismLimit()
+				}
+				checkAdmissionPeak(t, capacity, want, options)
+			})
+		}
+		switch value {
+		case "0":
+			check("local", 8, WithParallelismLimit(8))
+			check("default", 10, WithParallelCases())
+		case "1":
+			check("local", 1, WithParallelismLimit(8))
+		case "2":
+			check("local", 2, WithParallelCases(), WithParallelismLimit(8))
+			check("default", 2, WithParallelCases())
+		case "8":
+			check("local", 2, WithParallelismLimit(2))
+			check("sequential", 1)
+		}
+	}
+}
+
+// TestRunCases_SharedParallelismLimiter checks the combined cap across two failure policies.
 func TestRunCases_SharedParallelismLimiter(t *testing.T) {
 	t.Parallel()
 
 	// Arrange.
-	const limit, casesPerGroup = 2, 4
-	limiter := NewParallelismLimiter(limit)
-	started := make(chan struct{}, 2*casesPerGroup)
-	release := make(chan struct{})
-	var active, peak atomic.Int32
-	t.Cleanup(func() {
-		// Assert after both parallel subtests finish.
-		<-release
-		require.Equal(t, int32(limit), peak.Load())
-		require.Zero(t, active.Load())
-	})
-
-	// Keep the first cases active while both runners try to launch more work.
-	go func() {
-		defer close(release)
-		timeout := time.After(5 * time.Second)
-		for range limit {
-			select {
-			case <-started:
-			case <-timeout:
-				t.Error("case capacity was not reached")
-				return
-			}
-		}
-		select {
-		case <-started:
-			t.Error("a case started while the shared limiter was full")
-		case <-time.After(25 * time.Millisecond):
-		}
-	}()
+	value := os.Getenv("ITESTKIT_TEST_PARALLEL")
+	if value == "" {
+		runParallelismBinary(t, 0)
+		runParallelismBinary(t, 2)
+		runParallelismBinary(t, 8)
+		return
+	}
+	limiter, local := earlyLimiter, WithParallelismLimit(8)
+	if value == "0" {
+		limiter = NewParallelismLimiter(2)
+	} else if value == "8" {
+		limiter, local = NewParallelismLimiter(2), WithParallelismLimit(1)
+	}
+	shared := WithParallelismLimiter(limiter)
 
 	// Act.
-	for _, group := range []string{"fail-fast", "continue"} {
-		t.Run(group, func(t *testing.T) {
-			t.Parallel()
-			local := WithParallelismLimit(casesPerGroup)
-			shared := WithParallelismLimiter(limiter)
-			options := []RunCasesOption{local, shared}
-			if group == "continue" {
-				options = []RunCasesOption{shared, local, WithContinueOnFailure()}
-			}
-			runParallelismTestGroup(t, casesPerGroup, func() {
+	checkAdmissionPeak(t, limiter.Limit(), 2,
+		[]RunCasesOption{local, shared},
+		[]RunCasesOption{shared, local, WithContinueOnFailure()},
+	)
+
+	// Assert. Two independent local limits of one could also give a combined peak of two.
+	if value == "8" {
+		checkAdmissionPeak(t, 2, 2, []RunCasesOption{local, shared})
+		checkAdmissionPeak(t, 2, 2, []RunCasesOption{shared, local, WithContinueOnFailure()})
+	}
+	require.Equal(t, 8, earlyLimit)
+	require.Equal(t, 2, limiter.Limit())
+}
+
+// checkAdmissionPeak keeps the reported capacity occupied, releasing one handler per new arrival.
+func checkAdmissionPeak(t *testing.T, capacity, want int, groups ...[]RunCasesOption) {
+	t.Helper()
+	const count = 16
+	total := count * len(groups)
+	started := make(chan struct{}, total)
+	release := make(chan struct{})
+	var active, peak atomic.Int32
+	var runs sync.WaitGroup
+	for _, options := range groups {
+		runs.Go(func() {
+			runParallelismTestGroup(t, count, func() {
 				current := active.Add(1)
 				for previous := peak.Load(); current > previous && !peak.CompareAndSwap(previous, current); {
 					previous = peak.Load()
@@ -79,6 +167,27 @@ func TestRunCases_SharedParallelismLimiter(t *testing.T) {
 			}, options...)
 		})
 	}
+
+	// Keep the gate closed until full; a timeout only guards against stalled admission.
+	timeout := time.After(5 * time.Second)
+	for i := range total {
+		select {
+		case <-started:
+			if i+1 >= capacity {
+				release <- struct{}{}
+			}
+		case <-timeout:
+			t.Error("case admission stalled")
+			close(release)
+			runs.Wait()
+			return
+		}
+	}
+	close(release)
+	runs.Wait()
+	t.Logf("peak=%d", peak.Load())
+	require.EqualValues(t, want, peak.Load())
+	require.Zero(t, active.Load())
 }
 
 // TestExecuteCases_SharedLimiterFailFastStopsAdmission stresses a queued case with one shared slot.
@@ -120,6 +229,9 @@ func TestExecuteCases_SharedLimiterFailFastStopsAdmission(t *testing.T) {
 // TestExecuteCases_SharedLimiterFailFastCancelsActiveCase checks that cancellation is local to the failing run.
 func TestExecuteCases_SharedLimiterFailFastCancelsActiveCase(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	// Arrange.
 	ctrl := gomock.NewController(t)

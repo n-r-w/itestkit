@@ -1845,6 +1845,9 @@ func TestExecuteCases_ParallelContinueReturnsAggregatedError(t *testing.T) {
 // TestApplyRunCasesOptions_NilParallelismLimiter checks that a nil limiter leaves execution sequential.
 func TestApplyRunCasesOptions_NilParallelismLimiter(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	// Arrange.
 	option := WithParallelismLimiter(nil)
@@ -1882,6 +1885,9 @@ func TestApplyRunCasesOptions_ParallelismLimiterOrder(t *testing.T) {
 // TestApplyRunCasesOptions_ParallelLimit tests the setting of the parallelism limit.
 func TestApplyRunCasesOptions_ParallelLimit(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	config := applyRunCasesOptions([]RunCasesOption{WithParallelismLimit(3)})
 
@@ -1892,6 +1898,9 @@ func TestApplyRunCasesOptions_ParallelLimit(t *testing.T) {
 // TestApplyRunCasesOptions_ParallelLimitFallback checks the fallback against the default limit.
 func TestApplyRunCasesOptions_ParallelLimitFallback(t *testing.T) {
 	t.Parallel()
+	if rerunWithoutParallelFlag(t) {
+		return
+	}
 
 	config := applyRunCasesOptions([]RunCasesOption{WithParallelismLimit(0)})
 

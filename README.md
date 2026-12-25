@@ -91,6 +91,20 @@ func TestIntegration(t *testing.T) {
 
 See the [itestkit skill](docs/itestkit/SKILL.md) for precise fixture rules, the eleven supported matchers, and the example index.
 
+## Case parallelism
+
+`RunCases` is sequential by default. Use `WithParallelCases()` for up to 10 active cases per run or `WithParallelismLimit(n)` to enable parallel execution with a different limit. To cap several runs together, pass the same `NewParallelismLimiter(n)` to each via `WithParallelismLimiter`. A non-nil shared limiter overrides the local limit in either option order.
+
+An explicit `go test -parallel N` lowers the selected limit to `min(limit, N)` in both fail-fast and continue-on-failure modes. Omitting the flag leaves the limit unchanged, regardless of Go's default. The flag alone does not enable parallel cases.
+
+For example, run the [custom suite](docs/itestkit/examples/custom) in CI:
+
+```sh
+(cd docs/itestkit/examples && go test -race -p 2 -parallel 2 ./custom)
+```
+
+The suite configures 8 slots but admits at most 2 cases at once. Independent runs each get their own limit unless they share a limiter. Separately, `-p 2` limits concurrent Go commands such as package test binaries, not cases inside them.
+
 ## Presets and adapters
 
 | Package (relative to its module) | Use it for |

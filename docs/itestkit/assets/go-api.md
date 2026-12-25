@@ -25,8 +25,10 @@ itestkit.RunCases(t, cases, itestkit.NoopLifecycle(), caseFactory)
 1. `WithErrorInspector(inspector)` classifies raw invocation errors via `FromError(error) (code, message string, ok bool)`; omitting it defaults to `AlwaysOKStatus()` (recognizes no errors).
 2. `WithCaseSkip(func(itestkit.CaseInfo) (bool, string))` skips matching cases before creating the case harness (`CaseInfo` exposes `Name`, `SourcePath`, `Description`, and `Labels`); filter `[]Case[C]` before `RunCases` to skip suite setup as well.
 3. Parallelism and failure control options are `WithContinueOnFailure()`, `WithParallelCases()`, `WithParallelismLimit(n)`, and `WithParallelismLimiter(limiter)`:
-   1) Share one `NewParallelismLimiter(n)` across concurrent `RunCases` invocations; a shared limiter takes precedence over `WithParallelismLimit`.
-   2) Fail-fast cancellation stops only the failing `RunCases` invocation.
+   1) Runs are sequential unless enabled for parallel execution. Use `WithParallelCases()` for 10 slots per run or `WithParallelismLimit(n)` for a positive local limit.
+   2) Pass the same `NewParallelismLimiter(n)` via `WithParallelismLimiter` to enable parallel execution with one combined limit across runs. A non-nil shared limiter overrides the local limit in either option order.
+   3) Explicit `go test -parallel N` caps the selected limit at N without enabling parallel cases. Omit it to keep the configured limit. In `examples/custom`, `-p 2 -parallel 2` allows two active cases out of eight slots; `-p` controls package concurrency separately.
+   4) Fail-fast cancellation stops only the failing `RunCases` invocation. Use `WithContinueOnFailure()` to run all eligible cases under the same limit.
 4. `ITESTKIT_RESPONSE_DUMP="case name"` selects one case, disables parallel execution, and replaces top-level response comparison (not step expectations or status checks) with a normalized dump between dump markers:
    1) When `response_from_step` is set, that step's output must exist.
    2) Otherwise it selects the last output-producing `action`, falling back to the last output-producing non-cleanup step, and fails if no qualifying output exists.

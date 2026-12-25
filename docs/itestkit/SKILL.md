@@ -92,11 +92,11 @@ Matchers are fixture-authored single-key objects; all other `$`-prefixed objects
 <references>
 Load supporting references and examples on demand when wiring Go code or specific presets:
 
-- Go loader, runner, handler, JSON helper, parallelism, and `ITESTKIT_RESPONSE_DUMP` reference: `assets/go-api.md`.
+- Go loader, runner (including `go test -parallel` and shared case limits), handler, JSON helper, and `ITESTKIT_RESPONSE_DUMP` reference: `assets/go-api.md`.
 - Preset contracts for external APIs, `httpkit` (HTTP/SSE/wait), `httpmock`, `sqlcheck`, `queue/itest`, `queue/kafka/v2`, `grpc/v2`, and `testcalendar`: `assets/components.md`.
 - Working examples by scenario:
   1) Simple gRPC client: `examples/grpc`.
-  2) Custom handlers, matchers, and templates: `examples/custom`.
+  2) Custom handlers, matchers, templates, and a CI case limit: `examples/custom`.
   3) Inbound HTTP and live wire capture: `examples/httpkit`.
   4) Outbound HTTP mocks (single and multi-target): `examples/httpmock`.
   5) SQL execution and query assertions: `examples/sqlcheck`.

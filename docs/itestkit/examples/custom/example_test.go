@@ -13,7 +13,8 @@ const casesRootDir = "cases"
 //go:embed cases/*.jsonc
 var casesFS embed.FS
 
-// TestItestkitExample shows a minimal itestkit run with one case.
+// TestItestkitExample runs independent cases with a fresh client per case.
+// In CI, go test -p 2 -parallel 2 ./custom caps this run at two active cases.
 func TestItestkitExample(t *testing.T) {
 	t.Parallel()
 
@@ -27,5 +28,7 @@ func TestItestkitExample(t *testing.T) {
 		cases,
 		itestkit.NoopLifecycle(),
 		exampleHarnessFactory{},
+		itestkit.WithContinueOnFailure(),
+		itestkit.WithParallelismLimit(8),
 	)
 }
